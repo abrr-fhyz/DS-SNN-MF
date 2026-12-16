@@ -15,6 +15,7 @@ from config import cfg
 from MODULE.ClinicalEnsemble import ensemble_ckpt_path
 from MODULE.DSModule import TemporalAccumulator, pignistic_probability
 from MODULE.FusionModule import DSSNMMF
+from MODULE.LongitudinalModule import forward_sequence
 from MODULE.LossModule import DSSNNLoss
 from MODULE.MetricsModule import Predictions, compute_metrics, macro_f1
 
@@ -71,12 +72,20 @@ def _imaging_encoder_modules(model: DSSNMMF) -> List:
 
 
 def set_imaging_encoders_trainable(model: DSSNMMF, trainable: bool) -> int:
-    """Toggle requires_grad on imaging SNN encoders. Returns parameter count touched."""
+    """Toggle requires_grad on imaging encoders. Returns parameter count touched.
+
+    If an encoder exposes ``finetune_parameters()`` (e.g. pretrained 2.5D), only those
+    parameters are toggled — the ImageNet stem stays frozen even when ``trainable=True``.
+    """
     n = 0
     for mod in _imaging_encoder_modules(model):
-        for p in mod.parameters():
-            p.requires_grad = trainable
-            n += p.numel()
+        # ModuleDict of per-view encoders
+        children = list(mod.values()) if isinstance(mod, torch.nn.ModuleDict) else [mod]
+        for enc in children:
+            params = list(enc.finetune_parameters()) if hasattr(enc, 'finetune_parameters') else list(enc.parameters())
+            for p in params:
+                p.requires_grad = trainable
+                n += p.numel()
     return n
 
 
@@ -125,7 +134,10 @@ class Trainer:
         preds, labels_all = [], []
         for step, batch in enumerate(loader):
             labels = batch['label'].to(self.device)
-            out = self.model(**_model_kwargs(batch, self.device))
+            if 'visits' in batch:
+                out = forward_sequence(self.model, batch['visits'], self.device)
+            else:
+                out = self.model(**_model_kwargs(batch, self.device))
             losses = self.loss_fn(out, labels)
             (losses['total'] / accum).backward()
             if (step + 1) % accum == 0:
@@ -154,7 +166,10 @@ class Trainer:
         keys = ('labels', 'probs', 'uncertainty', 'K', 'gate', 'blend', 'conflict_flag')
         cols: Dict[str, list] = {k: [] for k in keys}
         for batch in loader:
-            out = self.model(**_model_kwargs(batch, self.device))
+            if 'visits' in batch:
+                out = forward_sequence(self.model, batch['visits'], self.device)
+            else:
+                out = self.model(**_model_kwargs(batch, self.device))
             for key, value in zip(keys, (batch['label'], out['decision'], out['uncertainty'], out['K'],
                                          out['conflict_gate'], out['decision_blend'], out['conflict_flag'])):
                 cols[key].append(value.detach().cpu().numpy())

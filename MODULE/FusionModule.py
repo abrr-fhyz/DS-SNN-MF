@@ -21,6 +21,7 @@ from MODULE.ClinicalEnsemble import ClinicalEnsemble, proba_to_bba
 from MODULE.ClinicalMLP import ClinicalMLP
 from MODULE.DSModule import (ConflictDetectionModule, DSEvidenceLayer, compute_belief_plausibility,
                       conflict_breakdown, discount_bba, pignistic_probability, vacuous_bba)
+from MODULE.Imaging2p5D import Pretrained2p5DEncoder
 from MODULE.SNNModule import SNN3DEncoder
 
 
@@ -98,16 +99,26 @@ class DSSNMMF(nn.Module):
     def _imaging_cap(self, source: str) -> float:
         return cfg.MRI_EVIDENCE_CAP_STANDALONE if self.sources == {source} else cfg.MRI_EVIDENCE_CAP
 
+    def _make_mri_encoder(self, in_ch: int) -> nn.Module:
+        """MRI view encoder selected by ``cfg.MRI_ENCODER`` (PET/CT always use ``SNN3DEncoder``)."""
+        kind = str(getattr(cfg, 'MRI_ENCODER', 'snn') or 'snn').strip().lower()
+        if kind == 'pretrained_2p5d':
+            return Pretrained2p5DEncoder(in_ch=in_ch, out_dim=cfg.VIEW_FEAT_DIM,
+                                         slice_stride=cfg.PRETRAINED_2P5D_SLICE_STRIDE,
+                                         unfreeze_last_block=cfg.PRETRAINED_2P5D_UNFREEZE_LAST,
+                                         dropout=cfg.ENCODER_DROPOUT)
+        if kind == 'snn':
+            return SNN3DEncoder(in_ch=in_ch, out_dim=cfg.VIEW_FEAT_DIM, dropout=cfg.ENCODER_DROPOUT)
+        raise ValueError(f"Unknown MRI_ENCODER {kind!r}; use 'snn' or 'pretrained_2p5d'")
+
     def _build_mri_branch(self, n_classes: int) -> None:
         in_ch = cfg.mri_in_channels()
         if cfg.SHARE_MRI_ENCODER:
-            self.shared_encoder = SNN3DEncoder(in_ch=in_ch, out_dim=cfg.VIEW_FEAT_DIM, dropout=cfg.ENCODER_DROPOUT)
+            self.shared_encoder = self._make_mri_encoder(in_ch)
             self.encoders = None
         else:
             self.shared_encoder = None
-            self.encoders = nn.ModuleDict({n: SNN3DEncoder(in_ch=in_ch, out_dim=cfg.VIEW_FEAT_DIM,
-                                                          dropout=cfg.ENCODER_DROPOUT)
-                                           for n in self.view_names})
+            self.encoders = nn.ModuleDict({n: self._make_mri_encoder(in_ch) for n in self.view_names})
         cap = self._imaging_cap('mri')
         self.ds_layers = nn.ModuleDict({
             n: DSEvidenceLayer(cfg.VIEW_FEAT_DIM, n_classes, evidence_cap=cap,

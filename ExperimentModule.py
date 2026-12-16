@@ -26,6 +26,7 @@ from config import cfg
 from MODULE.DataModule import (CrossSectionalWrapper, Sequences, SubjectDataset, load_dataset, longitudinal_collate_fn,
                         make_holdout_split, make_stratified_folds, set_seed, split_sequences, subject_labels)
 from MODULE.FusionModule import DSSNMMF
+from MODULE.LongitudinalModule import subject_final_labels
 from MODULE.MetricsModule import Predictions, compute_metrics, macro_f1
 from OtherModules.baselines import run_baselines
 from MODULE.TrainerModule import Trainer, evaluate_longitudinal
@@ -52,23 +53,54 @@ def _inverse_frequency(counts: List[int]) -> torch.Tensor:
 
 
 def build_loaders(data: Dict[str, Sequences]):
-    """Returns (train, val, test, test-longitudinal loaders, loss class weights, train class counts)."""
-    train_ds = CrossSectionalWrapper(data['train'], visits=cfg.spec.train_visits, augment=True)
-    counts = train_ds.label_counts()
+    """Returns (train, val, test, test-longitudinal loaders, loss class weights, train class counts).
+
+    ``train_visits='last'``: cross-sectional — one last-visit sample per subject for train/val/test;
+    ``evaluate_longitudinal`` runs separately on a full-sequence test loader as a secondary diagnostic.
+    ``train_visits='all'``: sequence-consistent — train/val/test all use ``SubjectDataset`` +
+    ``longitudinal_collate_fn`` (``forward_sequence`` / ``TemporalAccumulator``), so checkpoint
+    selection and the primary test metrics are produced the same way training is. The secondary
+    ``evaluate_longitudinal`` diagnostic is skipped in this mode (would be redundant with ``test_*``).
+    """
+    sequence_train = cfg.spec.train_visits == 'all'
+    if sequence_train:
+        train_ds = SubjectDataset(data['train'])
+        labels = subject_final_labels(data['train'])
+        counts = [labels.count(c) for c in range(cfg.NUM_CLASSES)]
+        seq_kwargs = dict(collate_fn=longitudinal_collate_fn)
+    else:
+        train_ds = CrossSectionalWrapper(data['train'], visits='last', augment=True)
+        labels = train_ds.labels()
+        counts = train_ds.label_counts()
+        seq_kwargs = {}
+
     inv_freq = _inverse_frequency(counts)
-    log.info(f"  Train samples: {len(train_ds)} ({cfg.spec.train_visits} visits) | class counts {counts} "
+    mode = 'sequence' if sequence_train else 'last'
+    log.info(f"  Train samples: {len(train_ds)} ({mode}) | class counts {counts} "
              f"→ sampler weights {[round(w, 3) for w in inv_freq.tolist()]}")
 
     common = dict(batch_size=cfg.BATCH_SIZE, num_workers=cfg.NUM_WORKERS, pin_memory=torch.cuda.is_available())
-    sampler = WeightedRandomSampler([inv_freq[y].item() for y in train_ds.labels()],
+    sampler = WeightedRandomSampler([inv_freq[y].item() for y in labels],
                                     num_samples=len(train_ds), replacement=True)
     lone_tail = len(train_ds) > cfg.BATCH_SIZE and len(train_ds) % cfg.BATCH_SIZE == 1  # BatchNorm needs >1 sample
+
+    if sequence_train:
+        val_loader = DataLoader(SubjectDataset(data['val']), shuffle=False, collate_fn=longitudinal_collate_fn,
+                                **common)
+        test_loader = DataLoader(SubjectDataset(data['test']), shuffle=False, collate_fn=longitudinal_collate_fn,
+                                 **common)
+        long_loader = None  # redundant: test_loader is already sequence-based.
+    else:
+        val_loader = DataLoader(CrossSectionalWrapper(data['val']), shuffle=False, **common)
+        test_loader = DataLoader(CrossSectionalWrapper(data['test']), shuffle=False, **common)
+        long_loader = DataLoader(SubjectDataset(data['test']), shuffle=False, collate_fn=longitudinal_collate_fn,
+                                 batch_size=cfg.BATCH_SIZE, num_workers=cfg.NUM_WORKERS)
+
     loaders = (
-        DataLoader(train_ds, sampler=sampler, drop_last=lone_tail, **common),
-        DataLoader(CrossSectionalWrapper(data['val']), shuffle=False, **common),
-        DataLoader(CrossSectionalWrapper(data['test']), shuffle=False, **common),
-        DataLoader(SubjectDataset(data['test']), shuffle=False, collate_fn=longitudinal_collate_fn,
-                   batch_size=cfg.BATCH_SIZE, num_workers=cfg.NUM_WORKERS),
+        DataLoader(train_ds, sampler=sampler, drop_last=lone_tail, **common, **seq_kwargs),
+        val_loader,
+        test_loader,
+        long_loader,
     )
     if cfg.USE_LOSS_CLASS_WEIGHTS:
         weights = inv_freq.clone()
@@ -120,7 +152,13 @@ def _run_split(data: Dict[str, Sequences], device: torch.device, ckpt_path: str)
     preds = trainer.predict(test_loader)
     metrics = compute_metrics(preds)
     trainer._log_confusion(metrics['confusion'])
-    longitudinal = evaluate_longitudinal(trainer.eval_model, long_loader, device=device)
+    if long_loader is not None:
+        longitudinal = evaluate_longitudinal(trainer.eval_model, long_loader, device=device)
+    else:
+        # Sequence mode: test_loader is already full-sequence, so test_* already *is* the
+        # longitudinal number produced by forward_sequence. Keep the schema stable without a
+        # redundant second forward pass over every test subject.
+        longitudinal = {'longitudinal_acc': metrics['acc'], 'longitudinal_acc_dempster': metrics['acc']}
 
     result = {'train_counts': counts, 'val_acc': trainer.best_val_acc, 'val_macro_f1': trainer.best_val_f1,
               'val_score': trainer.best_score, 'confusion': metrics['confusion'].tolist(), **longitudinal}

@@ -201,10 +201,15 @@ class TemporalAccumulator:
     def __init__(self, batch_size: int, device: torch.device):
         self.m_acc = vacuous_bba(batch_size, device)
 
-    def accumulate(self, m_fused: Tensor, mask: Tensor = None, use_yager: bool = False) -> Tensor:
-        """Fold ``m_fused`` into the running BBA; rows where ``mask`` is False are left unchanged."""
+    def accumulate(self, m_fused: Tensor, mask: Tensor = None, use_yager: bool = False,
+                   detach: bool = True) -> Tensor:
+        """Fold ``m_fused`` into the running BBA; rows where ``mask`` is False are left unchanged.
+
+        ``detach=True`` (default) stops gradients across visits — used at eval time.
+        Pass ``detach=False`` for sequence training so loss can flow through earlier visits.
+        """
         m_new, _ = dempster_combine(self.m_acc, m_fused, use_yager=use_yager)
         if mask is not None:
             m_new = torch.where(mask.unsqueeze(1), m_new, self.m_acc)
-        self.m_acc = m_new.detach()
+        self.m_acc = m_new.detach() if detach else m_new
         return self.m_acc

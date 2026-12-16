@@ -26,12 +26,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--folds', type=int, default=cfg.N_FOLDS)
     p.add_argument('--repeats', type=int, default=cfg.REPEATS, help='repeated CV with different split seeds')
     p.add_argument('--train-visits', choices=['last', 'all'], default=None,
-                   help="train on each subject's last visit or on every visit (default: per dataset)")
+                   help="last: one visit per subject; all: sequence accumulation over visits "
+                        "(final-visit label; default: per dataset)")
     p.add_argument('--seed', type=int, default=cfg.SEED)
     p.add_argument('--single-split', action='store_true', help='one train/val/test split instead of CV')
     p.add_argument('--out-dir', default=str(cfg.OUT_DIR))
     p.add_argument('--clinical-model', choices=['mlp', 'ensemble'], default=None,
                    help="clinical source: jointly-trained MLP or frozen tabular ensemble (default: config)")
+    p.add_argument('--mri-encoder', choices=['snn', 'pretrained_2p5d'], default=None,
+                   help="MRI branch encoder (default: config MRI_ENCODER; PET/CT always use SNN)")
     return p.parse_args()
 
 
@@ -44,6 +47,8 @@ def apply_args(args: argparse.Namespace) -> None:
     cfg.OUT_DIR = Path(args.out_dir)
     if args.clinical_model:
         cfg.CLINICAL_MODEL = args.clinical_model
+    if args.mri_encoder:
+        cfg.MRI_ENCODER = args.mri_encoder
 
 
 def main() -> None:
@@ -52,6 +57,7 @@ def main() -> None:
     log.info(f"Device: {cfg.DEVICE} | dataset={spec.name} | ablation={cfg.ABLATION} "
              f"sources={sorted(cfg.active_sources())} | "
              f"train_visits={spec.train_visits} | views={list(cfg.MRI_VIEWS)} | "
+             f"mri_encoder={cfg.MRI_ENCODER} | "
              f"clinical={list(spec.clinical_cols)} model={cfg.CLINICAL_MODEL} | "
              f"kappa={cfg.CONFLICT_KAPPA} rule={cfg.CONFLICT_RULE} | clin_lr={cfg.CLINICAL_LR} "
              f"mri_lr={cfg.LEARNING_RATE} | blend_max={cfg.DECISION_BLEND_MAX}")

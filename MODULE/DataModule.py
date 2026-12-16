@@ -265,7 +265,8 @@ def augment_mri(mri: Tensor) -> Tensor:
 
 class CrossSectionalWrapper(Dataset):
     """One sample per visit. ``visits='last'`` keeps each subject's final visit only;
-    ``'all'`` keeps every visit with its own label (training on larger cohorts)."""
+    ``'all'`` flattens every visit (used by tests/baselines; experiment ``train_visits='all'``
+    uses ``SubjectDataset`` + sequence accumulation instead)."""
 
     def __init__(self, sequences: Sequences, visits: str = 'last', augment: bool = False):
         assert visits in ('last', 'all'), visits

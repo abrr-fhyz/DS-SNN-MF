@@ -4,9 +4,9 @@ This note describes the system that `python main.py` runs. It follows the code i
 
 The running model has four sources:
 
-1. One medial-temporal crop of a registered T1 MRI, encoded by a 3D spiking network.
-2. A whole-volume PET (AV45 / PIB / FDG share one encoder), encoded by a second 3D spiking network.
-3. A whole-volume CT, encoded by a third 3D spiking network.
+1. One medial-temporal crop of a registered T1 MRI. Default `MRI_ENCODER='pretrained_2p5d'`: ImageNet-pretrained ResNet18 run on axial slices of the crop, pooled with learned attention into a feature vector (then the same evidential head as before). `MRI_ENCODER='snn'` keeps the original 3D PLIF SNN. Switch with `--mri-encoder`.
+2. A whole-volume PET (AV45 / PIB / FDG share one encoder), encoded by a 3D spiking network (always SNN; not affected by `MRI_ENCODER`).
+3. A whole-volume CT, encoded by a third 3D spiking network (always SNN).
 4. A short clinical table. Default `CLINICAL_MODEL='ensemble'`: LightGBM, XGBoost, CatBoost, random forest, extra trees and an RBF-SVM, fit once per fold on train visits, then frozen. `CLINICAL_MODEL='mlp'` is the old jointly-trained MLP. Clinical-only ablation reports the ensemble probabilities.
 
 Each present source becomes a Dempster–Shafer belief assignment over {CN, MCI, AD}. They are fused in order MRI → PET → CT → clinical. A missing PET or CT does not drop the visit: that encoder is skipped and a vacuous assignment (Dempster identity) is used instead. Extra MRI boxes (`whole`, `hippocampus`, `ventricles`, `amygdala`) stay commented out in `config.py`.
@@ -18,8 +18,8 @@ Default settings this note assumes: `ABLATION='full'`, `CONFLICT_RULE='pcr5'`, d
 ```mermaid
 flowchart LR
   t1[T1 volume 96 cubed] --> crop[MTL crop resized to 64 cubed]
-  crop --> snnMri[SNN MRI]
-  snnMri --> mriBba[MRI belief assignment]
+  crop --> mriEnc[MRI encoder 2p5D or SNN]
+  mriEnc --> mriBba[MRI belief assignment]
   petVol[PET volume 96 cubed] --> snnPet[SNN PET]
   snnPet --> petBba[PET belief assignment]
   ctVol[CT volume 96 cubed] --> snnCt[SNN CT]
@@ -40,7 +40,7 @@ flowchart LR
 1. **Load visits.** OASIS-3 joins the CDR sheet, demographics, FreeSurfer volumes, and one T1 per session (`Oasis3Module.py`). The nearest PET and CT within 365 days of that MR day are attached; they may be missing. A visit with no T1 path or no usable CDR is dropped.
 2. **Label.** CDR 0 is CN (0). CDR 0.5 is MCI (1). Any other finite CDR is AD (2). CDR and MMSE are labels only.
 3. **Split.** Subjects are stratified by the last kept visit's label. Clinical mean, standard deviation, and NaN fill are fit on the training subjects only.
-4. **Train samples.** The last visit of each training subject (`train_visits='last'`). Validation and test always use the last visit.
+4. **Train/val/test samples.** `train_visits='last'` (default): one last-visit sample per subject for train, val, and primary test alike. `train_visits='all'`: train, val, **and** primary test all use each subject's full visit sequence; per-visit fused BBAs are Dempster-accumulated (`forward_sequence`) and the loss/metrics use the final-visit label — checkpoint selection and the reported test numbers are computed the same way training is, with no cross-sectional/sequence mismatch.
 5. **Forward.** `DSSNMMF.forward` encodes every active source that is present on the visit, fuses them, and returns `decision`.
 6. **Test.** Metrics use `decision`. A missing clinical number is replaced by the training mean. Missing PET or CT uses a vacuous belief assignment.
 

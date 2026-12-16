@@ -6,6 +6,7 @@ Inputs (under ``spec.root``; filenames in ``config.py``)::
     OASIS3_demographics.csv         sex, education, APOE, age at entry (needed for those features)
     OASIS3_Freesurfer_output.csv    ICV / brain volume per MR session  (needed for eTIV, nWBV)
     OAS30001_MR_d0129/**/*T1w.nii*           one folder per MR session (or BIDS sub-*/ses-d*/)
+    processed_v5/OAS30001_MR_d0129/tensor_*.pt   enough for visit building if raw MR was deleted
     OAS30001_AV45_d0129/**/*_pet.nii*        PET (AV45 / PIB / FDG); attached to nearest MR
     OAS30001_CT_d0129/**/*_CT.nii*           CT; attached to nearest MR
 
@@ -13,6 +14,10 @@ Scans and labels are paired by time: every MR session is matched to the nearest 
 within ``cfg.MAX_CDR_GAP_DAYS``. The nearest PET and CT within the same window are attached
 to that MR visit (missing PET/CT stay None). Column names are resolved through alias lists
 (see ``docs/OASIS3.md``); a missing column raises an error listing what the file contains.
+
+Raw MR may be deleted after preprocess: ``index_mri_sessions`` falls back to sessions under
+``cfg.PROCESSED_SUBDIR`` that already have a ``tensor_*.pt``, so PET/CT attachment and training
+still see those visits.
 """
 import os
 import re
@@ -56,10 +61,43 @@ def _session_from_dir(path: Path) -> Optional[str]:
     return None
 
 
+def _skip_processed_subdir(dirnames: List[str]) -> None:
+    """Prevent ``os.walk`` from descending into the preprocess cache."""
+    name = cfg.PROCESSED_SUBDIR
+    if name in dirnames:
+        dirnames.remove(name)
+
+
+def _index_processed_mri_sessions(root: Path) -> Dict[str, str]:
+    """MR sessions that already have a ``tensor_*.pt`` under ``processed_v5`` (no raw T1 needed)."""
+    processed = Path(root) / cfg.PROCESSED_SUBDIR
+    found: Dict[str, str] = {}
+    if not processed.is_dir():
+        return found
+    for session_dir in sorted(processed.iterdir()):
+        if not session_dir.is_dir():
+            continue
+        sid = _session_from_dir(session_dir)
+        if sid is None:
+            continue
+        tensors = sorted(session_dir.glob('tensor_*.pt'))
+        if not tensors:
+            continue
+        t1 = session_dir / 't1.nii.gz'
+        found[sid] = str(t1 if t1.is_file() else tensors[0])
+    return found
+
+
 def index_mri_sessions(root: Path, t1_glob: str = cfg.OASIS3_T1_GLOB) -> Dict[str, str]:
-    """Map session id → first T1w NIfTI found inside its folder (sorted, so run-01 wins)."""
+    """Map session id → raw T1 path when present; otherwise a processed ``t1.nii.gz`` / tensor path.
+
+    Raw T1 wins. ``processed_v5`` is not walked as raw data; sessions with a processed tensor are
+    merged in afterward so visits (and PET/CT attachment) survive raw-MR cleanup.
+    """
     found: Dict[str, str] = {}
     for dirpath, dirnames, _ in os.walk(root):
+        if Path(dirpath) == Path(root):
+            _skip_processed_subdir(dirnames)
         sid = _session_from_dir(Path(dirpath))
         if sid is None:
             continue
@@ -67,14 +105,21 @@ def index_mri_sessions(root: Path, t1_glob: str = cfg.OASIS3_T1_GLOB) -> Dict[st
         scans = sorted(p for p in Path(dirpath).rglob(t1_glob) if p.is_file())
         if scans:
             found[sid] = str(scans[0])
+    for sid, path in _index_processed_mri_sessions(root).items():
+        found.setdefault(sid, path)
     return found
 
 
 def _index_modality_dirs(root: Path, glob: str, tokens: set) -> Dict[str, str]:
-    """Map ``OAS3xxxx_{TOKEN}_dYYYY`` → first matching NIfTI (sorted, so run-01 wins)."""
+    """Map ``OAS3xxxx_{TOKEN}_dYYYY`` → first matching NIfTI (sorted, so run-01 wins).
+
+    Skips ``processed_v5`` so only raw PET/CT NIfTIs are indexed.
+    """
     found: Dict[str, str] = {}
     tokens = {t.upper() for t in tokens}
     for dirpath, dirnames, _ in os.walk(root):
+        if Path(dirpath) == Path(root):
+            _skip_processed_subdir(dirnames)
         match = _MODALITY_DIR.match(Path(dirpath).name)
         if match is None or match.group(2).upper() not in tokens:
             continue

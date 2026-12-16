@@ -17,6 +17,8 @@ OAS30001_CT_d0129/.../*_CT.nii.gz          CT; optional
 
 A BIDS layout is also recognised for T1: `sub-OAS30001/ses-d0129/anat/*T1w.nii.gz`. Where a session has several runs, the first in sorted order is used. File names and globs are in `config.py` (`OASIS3_*_FILE`, `OASIS3_T1_GLOB`, `OASIS3_PET_GLOB`, `OASIS3_CT_GLOB`).
 
+After MRI preprocess, raw MR folders may be deleted to save space: the loader falls back to `processed_v5/<session>/tensor_*.pt` (preferring that session's `t1.nii.gz` as the path placeholder) so visits and PET/CT attachment still work. Raw PET/CT are still required until those modalities are preprocessed.
+
 ## Column aliases
 
 Matching is case-insensitive and ignores spaces and punctuation.
@@ -60,7 +62,7 @@ Check the smoke test output (`data/oasis3/processed_v5/<session>/t1.nii.gz`) vis
 
 ## Training choices
 
-OASIS-3 defaults to `train_visits='last'`: one sample per training subject, evaluation on each subject's last visit, and splits stay subject-level. `--train-visits all` uses every paired visit. `--ablation` is `full` or a plus-separated subset of `mri`, `pet`, `ct`, `clinical`. Imaging ablations with no clinical source train a classifier on the encoder rather than deciding by BetP; see `docs/Pipeline.md`.
+OASIS-3 defaults to `train_visits='last'`: one sample per subject for train, val, and test, and splits stay subject-level. `--train-visits all` makes train, val, **and** test all full visit sequences (Dempster accumulation, final-visit label) — val checkpoint selection and the primary test metrics use the same `forward_sequence` path as training. `--ablation` is `full` or a plus-separated subset of `mri`, `pet`, `ct`, `clinical`. Imaging ablations with no clinical source train a classifier on the encoder rather than deciding by BetP; see `docs/Pipeline.md`.
 
 ## Tuning discipline
 

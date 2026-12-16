@@ -39,7 +39,7 @@ class DatasetSpec:
     root: Path
     clinical_cols: Tuple[str, ...]
     max_visits: int
-    train_visits: str          # 'last': one sample per subject | 'all': every visit
+    train_visits: str          # 'last': one sample per subject | 'all': sequence accumulation
 
 
 class Config:
@@ -63,10 +63,9 @@ class Config:
     # CDR/MMSE are excluded from inputs (they define the label). Sex is a demographic;
     # eTIV/nWBV are imaging-derived volumes, not the diagnosis. 'APOE4' (allele count) can be added.
     DATASETS: Dict[str, dict] = {
-        'oasis3': dict(root=OASIS3_DIR, max_visits=8, train_visits='last',
-                       clinical_cols=('Age', 'EDUC', 'MF', 'eTIV', 'nWBV')),
+        'oasis3': dict(root=OASIS3_DIR, max_visits=8, train_visits='all', clinical_cols=('Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4')),
     }
-    TRAIN_VISITS = None        # None → dataset default; 'last' | 'all'
+    TRAIN_VISITS = 'all'       # None → dataset default; 'last' | 'all' (sequence accumulation)
 
     OASIS3_CDR_FILE          = 'OASIS3_UDSb4_cdr.csv'
     OASIS3_DEMOGRAPHICS_FILE = 'OASIS3_demographics.csv'
@@ -98,7 +97,14 @@ class Config:
     ABLATION = 'full'      # 'clinical' needs no processed volumes; switch to 'full' after preprocess
     ABLATION_PURE_DECISION = True  # ablations: prediction = BetP only
 
-    # ── Spiking neural network ────────────────────────────────────────────
+    # ── MRI / imaging encoders ────────────────────────────────────────────
+    # 'pretrained_2p5d': ImageNet ResNet18 multi-slice + attention (MRI branch default)
+    # 'snn':             production 3D PLIF SNN (also used for PET/CT regardless)
+    MRI_ENCODER = 'snn'
+    PRETRAINED_2P5D_SLICE_STRIDE = 2
+    PRETRAINED_2P5D_UNFREEZE_LAST = True
+
+    # ── Spiking neural network (PET/CT always; MRI when MRI_ENCODER='snn') ─
     T_STEPS          = 4
     LIF_TAU          = 2.0
     LIF_THRESHOLD    = 1.0
@@ -109,7 +115,7 @@ class Config:
     VIEW_FEAT_DIM    = 32
     SHARE_MRI_ENCODER = True
     SNN_BLOCKS_PER_STAGE = 1
-    FREEZE_ENCODER_EPOCHS = 5   # train DS heads only, then unfreeze SNNs
+    FREEZE_ENCODER_EPOCHS = 5   # train DS heads only, then unfreeze imaging encoders
 
     # ── MRI views ─────────────────────────────────────────────────────────
     VIEW_SHAPE = (64, 64, 64)

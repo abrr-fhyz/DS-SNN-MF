@@ -105,6 +105,50 @@ def test_pet_ct_attach_within_gap_and_skip_beyond(root):
     assert a[2]['pet_id'] is None and a[2]['ct_id'] is None
 
 
+def test_processed_only_mri_indexes_and_attaches_pet(tmp_path):
+    """Raw MR deleted after preprocess: visits still build from processed_v5 and attach raw PET."""
+    proc = tmp_path / cfg.PROCESSED_SUBDIR / "OAS30001_MR_d0100"
+    proc.mkdir(parents=True)
+    (proc / "tensor_96x96x96.pt").write_bytes(b'')
+    (proc / "t1.nii.gz").write_bytes(b'')
+    touch(tmp_path / "OAS30001_AV45_d0120" / "pet1" / "sub-OAS30001_ses-d0120_acq-AV45_pet.nii.gz")
+    # A processed PET dir must not be indexed as raw.
+    fake_pet = tmp_path / cfg.PROCESSED_SUBDIR / "OAS30001_AV45_d0999"
+    fake_pet.mkdir(parents=True)
+    (fake_pet / "pet.nii.gz").write_bytes(b'')
+
+    pd.DataFrame({
+        'OASISID': ['OAS30001'], 'OASIS_session_label': ['OAS30001_UDSb4_d0100'],
+        'days_to_visit': [100], 'age at visit': [70.0], 'CDRTOT': [0.0],
+    }).to_csv(tmp_path / cfg.OASIS3_CDR_FILE, index=False)
+    pd.DataFrame({
+        'OASISID': ['OAS30001'], 'M/F': ['M'], 'Education': [16], 'APOE': ['33'], 'AgeatEntry': [69.5],
+    }).to_csv(tmp_path / cfg.OASIS3_DEMOGRAPHICS_FILE, index=False)
+
+    scans = index_mri_sessions(tmp_path)
+    assert scans == {'OAS30001_MR_d0100': str(proc / "t1.nii.gz")}
+    assert index_pet_sessions(tmp_path) == {
+        'OAS30001_AV45_d0120': str(
+            tmp_path / "OAS30001_AV45_d0120" / "pet1" / "sub-OAS30001_ses-d0120_acq-AV45_pet.nii.gz"),
+    }
+
+    seqs = load_sequences(spec(tmp_path, cols=('Age', 'MF')))
+    assert len(seqs) == 1 and seqs[0][0]['mri_id'] == 'OAS30001_MR_d0100'
+    assert seqs[0][0]['pet_id'] == 'OAS30001_AV45_d0120'
+    assert seqs[0][0]['pet_path'] is not None
+
+
+def test_raw_mri_preferred_over_processed(tmp_path):
+    touch(tmp_path / "OAS30001_MR_d0100" / "anat1" / "sub-OAS30001_ses-d0100_T1w.nii.gz")
+    proc = tmp_path / cfg.PROCESSED_SUBDIR / "OAS30001_MR_d0100"
+    proc.mkdir(parents=True)
+    (proc / "tensor_96x96x96.pt").write_bytes(b'')
+    (proc / "t1.nii.gz").write_bytes(b'')
+    scans = index_mri_sessions(tmp_path)
+    assert 'run' in scans['OAS30001_MR_d0100'] or 'T1w' in scans['OAS30001_MR_d0100']
+    assert cfg.PROCESSED_SUBDIR not in scans['OAS30001_MR_d0100']
+
+
 def test_keeps_latest_visits(root):
     seqs = {s[0]['subject_id']: s for s in load_sequences(spec(root, max_visits=2))}
     assert [v['mri_id'] for v in seqs['OAS30001']] == ['OAS30001_MR_d0500', 'OAS30001_MR_d1000']

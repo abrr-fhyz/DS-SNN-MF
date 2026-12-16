@@ -7,7 +7,7 @@ Labels come from the Clinical Dementia Rating at each visit: 0 gives CN, 0.5 giv
 ## Pipeline
 
 1. **Evidence sources.**
-   - MRI views are cropped from the registered T1 volume, passed through a shared 3D spiking encoder (PLIF neurons, SEW-ADD residual blocks, T=8 timesteps) and mapped by an evidential head to a BBA. Evidence is `softplus`; `m({c}) = e_c / S`, `m(Θ) = |Θ| / S`.
+   - MRI views are cropped from the registered T1 volume and encoded to a feature vector, then mapped by an evidential head to a BBA. Default encoder is ImageNet-pretrained 2.5D (`MRI_ENCODER='pretrained_2p5d'`); `MRI_ENCODER='snn'` uses the shared 3D PLIF SNN. Evidence is `softplus`; `m({c}) = e_c / S`, `m(Θ) = |Θ| / S`. PET/CT always use the SNN encoder.
    - Clinical features pass through an MLP and an evidential head to a second BBA.
 2. **Fusion.** MRI views are folded together first, then fused with the clinical BBA. Dempster's rule is blended with a high-conflict rule by a gate `sigmoid(γ(K − κ))`, where K is the conflict mass. The high-conflict rule is `yager`, `ordinal` or `pcr5` (`cfg.CONFLICT_RULE`). Sources are discounted by branch reliability beforehand.
 3. **Decision.** When clinical is one of the sources, the decision is the pignistic probability of the fused BBA, blended toward an auxiliary clinical head as K rises (`DECISION_BLEND_MAX`). An imaging ablation with no clinical source decides by the softmax of a linear head on the encoder features.
@@ -17,12 +17,13 @@ Labels come from the Clinical Dementia Rating at each visit: 0 gives CN, 0.5 giv
 
 - Subject-level stratified k-fold CV (`N_FOLDS`), optionally repeated (`REPEATS`, seed `SPLIT_SEED + r`). All visits of a subject stay in one split.
 - Clinical normalisation is fitted on the training subjects of each fold only.
-- Evaluation uses the last visit of each test subject.
+- `TRAIN_VISITS='last'` (default): evaluation uses the last visit of each val/test subject, matching training.
+- `TRAIN_VISITS='all'`: val/test are also full visit sequences (`SubjectDataset` + `forward_sequence`/`TemporalAccumulator`), so checkpoint selection and the primary test metrics are produced the same way as training — no cross-sectional/sequence mismatch. The secondary `evaluate_longitudinal` diagnostic only runs in `'last'` mode, where it is still informative (it tests whether post-hoc accumulation helps a last-visit-trained model); in `'all'` mode it would be redundant with `test_*` and is skipped.
 - Logistic regression and random forest run on the same folds.
 - Reported: accuracy, macro-F1, per-class F1, balanced accuracy, AUROC, Brier, ECE; selective accuracy at `SELECTIVE_COVERAGE` when ranking by `Pl − Bel` versus max probability; mean K, gate and uncertainty.
 - Out-of-fold predictions are pooled and bootstrapped over subjects (`BOOTSTRAP_ROUNDS`) to give CIs for differences between models.
 
-`TRAIN_VISITS` selects the training samples: `last` uses one per subject, `all` uses every visit with its own label. OASIS-2 and OASIS-3 both default to `last`.
+`TRAIN_VISITS` selects the protocol: `last` is the cross-sectional last-visit classifier (train/val/test all last-visit); `all` is the fully longitudinal protocol (train/val/test all full-sequence, final-visit label). OASIS-3 defaults to `last`.
 
 ## Results so far (OASIS-2)
 

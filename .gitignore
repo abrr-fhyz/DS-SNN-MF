@@ -9,3 +9,4 @@ ds_snn_mf_best.pt
 LongitudinalModule.py
 .cookies*
 scripts/
+EncoderBenchmarks/results/*
