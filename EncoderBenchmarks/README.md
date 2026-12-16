@@ -55,15 +55,44 @@ Each run logs per-epoch/per-fold progress to the console and writes
 folds, and -- for `run_rate_coded_snn.py` -- the ANN vs. SNN(T) retention curve). A side-by-side
 comparison table is also printed at the end of each script.
 
-## Reading the results
+## Results
 
-All scripts report the same metric set via `MODULE.MetricsModule.compute_metrics` (reused
-unmodified): accuracy, macro-F1, per-class F1, balanced accuracy, AUROC, Brier score, ECE. To
-compare across scripts, look at `summary.json`'s `"summary"` block (or the printed table) for
-each run and line them up by metric -- `run_cnn_vs_snn.py` already prints its two rows together,
-and `run_best_candidate.py`'s single row is meant to be read alongside them.
+### The result are from runs with 150 items and then 223 items. Each section presents the two one after the other.
 
-With only ~100-150 subjects and 5-fold CV (~20-30 test subjects per fold), expect fold-to-fold
-std to be large relative to the differences between architectures -- treat any single run as
-indicative, not conclusive, and prefer `--repeats`-style averaging (rerun with a different
-`--seed` and compare) before drawing a firm conclusion.
+
+```
+  === CNN vs SNN comparison (test-set means over folds) ===
+INFO | model                                acc    macro_f1     bal_acc       auroc       brier         ece   sec/epoch
+INFO | snn_current                       0.4790      0.2554      0.3389      0.5041      0.6643      0.1101        4.05
+INFO | cnn_plain                         0.4957      0.3039      0.3660      0.5913      0.6633      0.1318        1.32
+  === CNN vs SNN comparison (test-set means over folds) ===
+INFO | model                                acc    macro_f1     bal_acc       auroc       brier         ece   sec/epoch
+INFO | snn_current                       0.5113      0.2849      0.3627      0.6095      0.6515      0.1447        5.51
+INFO | cnn_plain                         0.4130      0.3302      0.3934      0.6049      0.6754      0.0620        2.17
+```
+```
+  === ANN vs rate-coded SNN(T) (test-set means over folds) ===
+INFO | model                acc  macro_f1   bal_acc     auroc
+INFO | ANN               0.5127    0.3156    0.3698    0.5940
+INFO | SNN T=4           0.3010    0.1961    0.3611    0.5862
+INFO | SNN T=8           0.2850    0.1393    0.3333    0.5163
+INFO | SNN T=16          0.2850    0.1393    0.3333    0.4075
+INFO | SNN T=32          0.2850    0.1393    0.3333    0.5161
+INFO | SNN T=64          0.3410    0.1630    0.3278    0.5037
+  === ANN vs rate-coded SNN(T) (test-set means over folds) ===
+INFO | model                acc  macro_f1   bal_acc     auroc
+INFO | ANN               0.4797    0.2855    0.3499    0.6222
+INFO | SNN T=4           0.3630    0.1709    0.3275    0.5061
+INFO | SNN T=8           0.3037    0.1558    0.3164    0.4867
+INFO | SNN T=16          0.2992    0.1447    0.3333    0.5395
+INFO | SNN T=32          0.3036    0.1510    0.3362    0.5486
+INFO | SNN T=64          0.3081    0.1619    0.3341    0.5565
+```
+```
+  === Pretrained 2.5D result (compare against run_cnn_vs_snn.py's rows) ===
+INFO | model                                acc    macro_f1     bal_acc       auroc       brier         ece   sec/epoch
+INFO | pretrained_2p5d                   0.6023      0.5123      0.5276      0.7018      0.6010      0.1967        3.63
+  === Pretrained 2.5D result (compare against run_cnn_vs_snn.py's rows) ===
+INFO | model                                acc    macro_f1     bal_acc       auroc       brier         ece   sec/epoch
+INFO | pretrained_2p5d                   0.5020      0.4304      0.4527      0.6602      0.7013      0.2711        5.51
+```
