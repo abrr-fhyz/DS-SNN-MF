@@ -20,12 +20,12 @@ Formulas, leakage controls and training settings of the OASIS-3 DS-SNN-MF model.
 |------|------------|------|
 | **Subject leakage** | Splits are drawn over subjects; all visits of a subject stay together | `make_stratified_folds` in `MODULE/DataModule.py` |
 | **Visit / slice leakage** | No visit-level or slice-level splits | `SubjectDataset`, `CrossSectionalWrapper` in `MODULE/DataModule.py` |
-| **Label leakage** | CDR and MMSE are never inputs | `clinical_cols` in `config.py`; `SUPPORTED_FEATURES` in `Oasis3Module.py` |
+| **Label leakage** | CDR and MMSE are not inputs in the primary protocol | `clinical_cols` and `LEAK_FEATURES = ()` in `config.py`; `SUPPORTED_FEATURES` in `Oasis3Module.py` |
 | **Normalisation leakage** | Clinical mean, std and imputation fitted on training subjects only | `ClinicalScaler`, `split_sequences` in `MODULE/DataModule.py` |
 | **Ensemble leakage** | The clinical ensemble is refitted in every fold on training visits only | `_run_split` in `ExperimentModule.py` |
 | **Intensity leakage** | Percentile clip and [0, 1] rescale are per volume | `intensity_normalise` in `OtherModules/mri_preprocess.py` |
 
-`OtherModules/leaky_demo.py` deliberately adds CDR and MMSE as a contrast. It is not used for reported results.
+For contrast runs, `LEAK_FEATURES` in `config.py` adds `('MMSE',)` or `('CDR', 'MMSE')` to the clinical inputs, and the run folder is named `..._leak-...`. `OtherModules/leaky_demo.py` is a smaller single-split MLP version. It is not used for reported results.
 
 **Features:** `Age, EDUC, MF, eTIV, nWBV, APOE4, Hippocampus, Amygdala, Entorhinal, InfLatVent`. The last four are left + right FreeSurfer volumes divided by intracranial volume. `eTIV`, `nWBV` and these four are MRI-derived, so they overlap with the MRI branch. That is redundancy between sources, not label leakage.
 

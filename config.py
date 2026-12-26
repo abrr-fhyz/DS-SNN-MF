@@ -67,6 +67,11 @@ class Config:
                        clinical_cols=('Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4',
                                       'Hippocampus', 'Amygdala', 'Entorhinal', 'InfLatVent')),
     }
+    # Contrast runs only: extra clinical inputs that leak (or nearly leak) the label.
+    #   ()                -> primary protocol (default)
+    #   ('MMSE',)         -> + MMSE
+    #   ('CDR', 'MMSE')   -> full leak
+    LEAK_FEATURES: Tuple[str, ...] = ()
     TRAIN_VISITS = 'all'       # None → dataset default; 'last' | 'all' (sequence accumulation)
 
     OASIS3_CDR_FILE          = 'OASIS3_UDSb4_cdr.csv'
@@ -223,7 +228,9 @@ class Config:
             values['train_visits'] = self.TRAIN_VISITS
         if values['train_visits'] not in ('last', 'all'):
             raise ValueError(f"train_visits must be 'last' or 'all', got {values['train_visits']!r}")
-        values['clinical_cols'] = tuple(values['clinical_cols'])
+        cols, extra = tuple(values['clinical_cols']), self.LEAK_FEATURES
+        extra = (extra,) if isinstance(extra, str) else tuple(extra)   # ('MMSE') is a plain string
+        values['clinical_cols'] = cols + tuple(f for f in extra if f not in cols)
         return DatasetSpec(name=self.DATASET, **values)
 
     @property

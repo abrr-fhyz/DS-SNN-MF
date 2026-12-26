@@ -2,7 +2,7 @@
 
 DS-SNN-MF classifies OASIS-3 subjects as CN, MCI or AD from structural MRI, PET, CT and clinical features. Each source is expressed as a Dempster-Shafer basic belief assignment (BBA) over Θ = {CN, MCI, AD}. The BBAs are combined with a conflict-aware rule and turned into a decision with explicit uncertainty.
 
-Labels come from the Clinical Dementia Rating (CDR): 0 is CN, 0.5 is MCI, 1 or more is AD. CDR and MMSE are never inputs.
+Labels come from the Clinical Dementia Rating (CDR): 0 is CN, 0.5 is MCI, 1 or more is AD. CDR and MMSE are not inputs, except in contrast runs that set `LEAK_FEATURES`.
 
 ## Pipeline
 

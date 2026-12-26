@@ -39,7 +39,8 @@ ROI_COLUMNS = {
     'InfLatVent': ('Left-Inf-Lat-Vent_volume', 'Right-Inf-Lat-Vent_volume'),
 }
 FREESURFER_FEATURES = ('eTIV', 'nWBV', *ROI_COLUMNS)
-SUPPORTED_FEATURES = ('Age', 'EDUC', 'MF', 'APOE4', *FREESURFER_FEATURES)
+LEAK_FEATURES = ('CDR', 'MMSE')     # contrast runs only, see cfg.LEAK_FEATURES
+SUPPORTED_FEATURES = ('Age', 'EDUC', 'MF', 'APOE4', *FREESURFER_FEATURES, *LEAK_FEATURES)
 _SESSION_ID = re.compile(r'(OAS3\d+)_MR_d(\d+)')
 _SESSION_DIR = re.compile(r'^OAS3\d+_MR_d\d+$')
 _MODALITY_DIR = re.compile(r'^(OAS3\d+)_(AV45|PIB|FDG|CT)_d(\d+)$', re.I)
@@ -174,10 +175,11 @@ def _nearest_scan(day: float, scans: List[tuple], max_gap: float):
 # ──────────────────────────────────────────────────────────────
 
 def _load_cdr(path: Path) -> Dict[str, pd.DataFrame]:
-    """Per-subject CDR visits sorted by day, with columns ``days, cdr, age``."""
+    """Per-subject CDR visits sorted by day, with columns ``days, cdr, mmse, age``."""
     df = read_table(path)
     subject = pick_column(df, _SUBJECT_ALIASES, 'subject id in CDR sheet')
     cdr = pick_column(df, ['CDRTOT', 'cdr', 'CDR'], 'total CDR')
+    mmse = pick_column(df, ['MMSE', 'MMSCORE'], 'MMSE', required=False)
     days_col = pick_column(df, ['days_to_visit', 'daystovisit'], 'days', required=False)
     label_col = pick_column(df, ['OASIS_session_label', 'session_label', 'Session'], 'session label', required=False)
     age_col = pick_column(df, ['age at visit', 'age_at_visit', 'AgeAtVisit'], 'age', required=False)
@@ -189,6 +191,7 @@ def _load_cdr(path: Path) -> Dict[str, pd.DataFrame]:
         'subject': df[subject].astype(str).str.strip(),
         'days': days.values,
         'cdr': pd.to_numeric(df[cdr], errors='coerce').values,
+        'mmse': pd.to_numeric(df[mmse], errors='coerce').values if mmse else np.nan,
         'age': pd.to_numeric(df[age_col], errors='coerce').values if age_col else np.nan,
     }).dropna(subset=['days', 'cdr'])
     return {s: g.sort_values('days').reset_index(drop=True) for s, g in table.groupby('subject')}
@@ -291,6 +294,8 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
     pet_by_subject = _scans_by_subject(index_pet_sessions(root))
     ct_by_subject = _scans_by_subject(index_ct_sessions(root))
     cdr_by_subject = _load_cdr(root / cfg.OASIS3_CDR_FILE)
+    if 'MMSE' in features and all(t['mmse'].isna().all() for t in cdr_by_subject.values()):
+        raise KeyError(f"MMSE requested as an input but {cfg.OASIS3_CDR_FILE} has no MMSE values")
     demo_path = root / cfg.OASIS3_DEMOGRAPHICS_FILE
     needs_demographics = any(f in features for f in ('MF', 'EDUC', 'APOE4')) or \
         ('Age' in features and _table_exists(demo_path))   # age falls back to the CDR sheet
@@ -317,7 +322,8 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
                 continue
             values = {'MF': _lookup(demographics, subject, 'MF'), 'EDUC': _lookup(demographics, subject, 'EDUC'),
                       'APOE4': _lookup(demographics, subject, 'APOE4'),
-                      **{f: _lookup(freesurfer, sid, f) for f in FREESURFER_FEATURES}}
+                      **{f: _lookup(freesurfer, sid, f) for f in FREESURFER_FEATURES},
+                      'CDR': float(cdr.at[nearest, 'cdr']), 'MMSE': float(cdr.at[nearest, 'mmse'])}
             if 'Age' in features:
                 values['Age'] = _age_at_scan(subject, day, cdr.loc[nearest], demographics)
             pet_id, pet_path = _nearest_scan(day, pet_by_subject.get(subject, []), cfg.MAX_CDR_GAP_DAYS)

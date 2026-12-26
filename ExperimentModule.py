@@ -297,7 +297,11 @@ def run_experiment(device: torch.device, sequences: Optional[Sequences] = None,
     log.info(f"Dataset {cfg.DATASET}: {len(sequences)} subjects | final-label counts {cfg.CLASSES} = "
              f"{[int((labels == c).sum()) for c in range(cfg.NUM_CLASSES)]}")
 
-    run_dir = Path(run_dir or cfg.OUT_DIR / f"{cfg.DATASET}_{cfg.ABLATION}_{time.strftime('%Y%m%d-%H%M%S')}")
+    leaked = [f for f in cfg.CLINICAL_COLS if f in ('CDR', 'MMSE')]
+    leak = f"_leak-{'-'.join(leaked)}" if leaked else ''
+    if leaked:
+        log.warning(f"LEAKY CONTRAST RUN: {leaked} are clinical inputs; do not report as primary results.")
+    run_dir = Path(run_dir or cfg.OUT_DIR / f"{cfg.DATASET}_{cfg.ABLATION}{leak}_{time.strftime('%Y%m%d-%H%M%S')}")
     run_dir.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(run_dir / 'run.log', encoding='utf-8')
     handler.setFormatter(logging.Formatter('%(levelname)s | %(message)s'))

@@ -39,7 +39,7 @@ flowchart LR
 ```
 
 1. **Load visits.** OASIS-3 joins the CDR sheet, demographics, FreeSurfer volumes, and one T1 per session (`Oasis3Module.py`). The nearest PET and CT within 365 days of that MR day are attached; they may be missing. A visit with no T1, no CDR within 365 days, or an MRI listed in `OASIS3_EXCLUDED_MRI` is dropped. This leaves 217 subjects and 447 visits.
-2. **Label.** CDR 0 is CN (0). CDR 0.5 is MCI (1). Any other finite CDR is AD (2). CDR and MMSE are labels only.
+2. **Label.** CDR 0 is CN (0). CDR 0.5 is MCI (1). Any other finite CDR is AD (2). CDR is used only for the label, and MMSE is not used, unless `LEAK_FEATURES` is set for a contrast run.
 3. **Split.** Subjects are stratified by the last kept visit's label. Clinical mean, standard deviation, and NaN fill are fit on the training subjects only.
 4. **Train/val/test samples.** `train_visits='last'`: one last-visit sample per subject for train, val, and primary test alike. `train_visits='all'`: train, val, **and** primary test all use each subject's full visit sequence; per-visit fused BBAs are Dempster-accumulated (`forward_sequence`) and the loss/metrics use the final-visit label.
 5. **Forward.** `DSSNMMF.forward` encodes every active source that is present on the visit and fuses them. In `all` mode, `forward_sequence` accumulates the visits and forms the final `decision` from the accumulated belief.

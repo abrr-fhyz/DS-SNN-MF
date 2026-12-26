@@ -198,3 +198,17 @@ def test_excluded_mri_is_skipped_and_its_ct_moves_to_a_kept_visit(root, monkeypa
     seqs = load_sequences(spec(root))
     assert [[v['mri_id'] for v in s] for s in seqs] == [['OAS30001_MR_d0100', 'OAS30001_MR_d1000']]
     assert seqs[0][0]['ct_id'] == 'OAS30001_CT_d0400'
+
+
+def test_leak_features_are_opt_in_and_use_the_paired_cdr_row(root, monkeypatch):
+    assert not {'CDR', 'MMSE'} & set(cfg.CLINICAL_COLS)          # off by default
+    base = cfg.CLINICAL_COLS
+    monkeypatch.setattr(cfg, 'LEAK_FEATURES', ('CDR', 'MMSE'))
+    assert cfg.CLINICAL_COLS == (*base, 'CDR', 'MMSE')
+    with pytest.raises(KeyError, match='MMSE'):
+        load_sequences(spec(root, cols=('MMSE',)))                # sheet without an MMSE column
+    table = pd.read_csv(root / cfg.OASIS3_CDR_FILE)
+    table['MMSE'] = [29, 25, 18, 24]
+    table.to_csv(root / cfg.OASIS3_CDR_FILE, index=False)
+    visits = next(s for s in load_sequences(spec(root, cols=('CDR', 'MMSE'))) if s[0]['subject_id'] == 'OAS30001')
+    assert [list(v['clinical_raw']) for v in visits] == [[0.0, 29.0], [0.5, 25.0], [1.0, 18.0]]
