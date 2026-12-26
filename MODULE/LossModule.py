@@ -98,7 +98,10 @@ class DSSNNLoss(nn.Module):
         m_fused = out['m_fused']
         w, gamma, smooth = self.class_weights, cfg.FOCAL_GAMMA, cfg.LABEL_SMOOTHING
         L_ce = focal_ce_from_probs(out['decision'], labels, w, gamma, smooth)
-        L_aux = focal_ce_from_logits(out['aux_logits'], labels, w, gamma, smooth)
+        if 'imaging_betp' in out:      # frozen clinical ensemble: the aux term trains the imaging branches
+            L_aux = focal_ce_from_probs(out['imaging_betp'], labels, w, gamma, smooth)
+        else:
+            L_aux = focal_ce_from_logits(out['aux_logits'], labels, w, gamma, smooth)
         L_ds = evidential_utility_loss(m_fused[:, SINGLETONS], labels)
         L_k = conflict_regularisation_loss(out['K'])
         L_ign = ignorance_anchoring_loss(m_fused[:, FULL_FRAME], labels)

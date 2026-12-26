@@ -2,6 +2,7 @@
 import inspect
 
 import numpy as np
+import pytest
 
 from OtherModules import mri_preprocess as pre
 
@@ -54,3 +55,41 @@ def test_reference_grid_target_shape_is_not_needed_for_soft_gm_fallback():
     data = np.linspace(0, 1, 512, dtype=np.float32).reshape(8, 8, 8)
     gm = pre.soft_gm_map(data, data > 0.1)
     assert gm.shape == data.shape and gm.max() <= 1.0 and (gm[data <= 0.1] == 0).all()
+
+
+def test_registration_recovers_a_rotated_off_centre_brain():
+    sitk = pytest.importorskip('SimpleITK')
+    z, y, x = np.mgrid[:48, :48, :48].astype(np.float32) - 24
+    body = np.exp(-((z / 9) ** 2 + (y / 15) ** 2 + (x / 12) ** 2)) + np.exp(-(z ** 2 + (y - 8) ** 2 + x ** 2) / 12)
+    fixed = sitk.GetImageFromArray(body.astype(np.float32))
+    mask = sitk.GetImageFromArray((body > 0.05).astype(np.uint8))
+    move = sitk.Euler3DTransform((24, 24, 24), 0.3, 0.0, 0.2, (6, -5, 4))
+    big = sitk.Image(64, 64, 64, sitk.sitkFloat32)
+    big.SetOrigin((-8, -8, -8))
+    moving = sitk.Resample(fixed, big, move, sitk.sitkLinear, 0.0)
+    moving_mask = sitk.Resample(mask, big, move, sitk.sitkNearestNeighbor, 0)
+    warped, _ = pre.register_to_mni(moving, moving_mask, fixed, fixed)
+    assert np.corrcoef(sitk.GetArrayFromImage(warped).ravel(), body.ravel())[0, 1] > 0.95
+
+
+def test_pet_ct_is_redone_when_its_paired_mri_changes(tmp_path):
+    assert not pre._paired_mri_changed(tmp_path, 'A')           # never processed: handled by the tensor check
+    (tmp_path / 'meta.json').write_text('{"paired_mri": "A"}')
+    assert not pre._paired_mri_changed(tmp_path, 'A')
+    assert pre._paired_mri_changed(tmp_path, 'B')
+
+
+def test_force_never_reprocesses_an_mri_whose_raw_scan_is_gone(tmp_path, monkeypatch):
+    for sid in ('RAW', 'GONE'):
+        (tmp_path / sid).mkdir()
+        (tmp_path / sid / pre.processed_tensor_path(sid).name).write_bytes(b'')
+    seen = []
+    monkeypatch.setattr(pre, '_sitk', lambda: None)
+    monkeypatch.setattr(pre.shutil, 'which', lambda _: 'hd-bet')
+    monkeypatch.setattr(pre, 'fetch_mni_template', lambda: 'template')
+    monkeypatch.setattr(pre, 'discover_sessions', lambda: [('RAW', tmp_path / 'scans' / 'T1w.nii.gz'),
+                                                           ('GONE', tmp_path / 'GONE' / 't1.nii.gz')])
+    monkeypatch.setattr(pre, 'skull_strip_batch',
+                        lambda batch, _: {mid: (seen.append(mid), None, 'stop here') for mid, _raw in batch})
+    pre._run_mri_preprocess(tmp_path, False, True, 0, None, 1, 1)
+    assert seen == ['RAW']

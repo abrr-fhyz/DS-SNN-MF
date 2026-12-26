@@ -296,14 +296,14 @@ class CrossSectionalWrapper(Dataset):
 class SubjectDataset(Dataset):
     """One item per subject: all visits in order, target = final visit's label."""
 
-    def __init__(self, sequences: Sequences):
-        self.sequences = sequences
+    def __init__(self, sequences: Sequences, augment: bool = False):
+        self.sequences, self.augment = sequences, augment
 
     def __len__(self) -> int:
         return len(self.sequences)
 
     def __getitem__(self, idx: int) -> Dict[str, object]:
-        visits = [visit_tensors(v) for v in self.sequences[idx]]
+        visits = [visit_tensors(v, augment=self.augment) for v in self.sequences[idx]]
         return {'visits': visits,
                 'label': torch.tensor(int(self.sequences[idx][-1]['label']), dtype=torch.long)}
 

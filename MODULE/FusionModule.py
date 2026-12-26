@@ -1,10 +1,11 @@
-"""DS-SNN-MF: spiking MRI/PET/CT encoders and a clinical source, fused with Dempster-Shafer theory.
+"""DS-SNN-MF: MRI, PET and CT encoders and a clinical source, fused with Dempster-Shafer theory.
 
-    MRI (MTL crop) ─ SNN ─ evidential head ─┐
+    MRI (MTL crop) ─ enc ─ evidential head ─┐
     PET (whole)    ─ SNN ─ evidential head ─┤ gated sequential combine ─ fused BBA ─ BetP ─┐
     CT  (whole)    ─ SNN ─ evidential head ─┤                                              ├─ decision
     clinical       ─ MLP or tabular ensemble ─┘     clinical aux (softmax / log-proba) ── K-aware blend ─┘
 
+``enc`` is the pretrained 2.5D encoder or the SNN (``cfg.MRI_ENCODER``).
 Missing PET/CT skip that encoder and contribute a vacuous BBA (Dempster identity).
 ``cfg.ABLATION`` is ``full`` or a plus-separated subset of ``mri``, ``pet``, ``ct``, ``clinical``.
 ``cfg.CLINICAL_MODEL`` is ``mlp`` or ``ensemble``.
@@ -284,7 +285,14 @@ class DSSNMMF(nn.Module):
                 blend = self._blend(kmax)
                 decision = (1.0 - blend) * betp + blend * F.softmax(aux_logits, dim=1)
 
+        # The ensemble is frozen, so its aux loss is constant: supervise the imaging evidence directly.
+        extra = {}
+        imaging = [b for n, b in discounted if n != 'clinical']
+        if self.uses_ensemble and imaging:
+            extra['imaging_betp'] = pignistic_probability(self._fold(imaging)[0])
+
         return {
+            **extra,
             'm_fused': m, 'bel': bel, 'pl': pl, 'betp': betp,
             'decision': decision, 'pred': decision.argmax(dim=1),
             'uncertainty': (pl - bel).mean(dim=1),

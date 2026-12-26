@@ -62,6 +62,7 @@ class Pretrained2p5DEncoder(nn.Module):
         self.slice_size = slice_size
         self.slice_stride = max(int(slice_stride), 1)
         self.attn = SliceAttentionPool(feat_dim)
+        self.norm = nn.LayerNorm(feat_dim)
         self.proj = nn.Linear(feat_dim, out_dim)
         self.register_buffer('norm_mean', torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         self.register_buffer('norm_std', torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
@@ -71,7 +72,16 @@ class Pretrained2p5DEncoder(nn.Module):
         if self._unfreeze_last_block:
             yield from self.last_block.parameters()
         yield from self.attn.parameters()
+        yield from self.norm.parameters()
         yield from self.proj.parameters()
+
+    def train(self, mode: bool = True) -> 'Pretrained2p5DEncoder':
+        """Keep the backbone in eval mode so BatchNorm uses its ImageNet statistics; otherwise the
+        'frozen' stem normalises by the slices of one subject and its running stats drift."""
+        super().train(mode)
+        self.stem.eval()
+        self.last_block.eval()
+        return self
 
     def _slices(self, volume: Tensor) -> Tensor:
         """``(B, C, D, H, W) -> (B, S, 3, slice_size, slice_size)``, ImageNet-normalised."""
@@ -90,7 +100,8 @@ class Pretrained2p5DEncoder(nn.Module):
         slices = self._slices(mri_view)
         s = slices.shape[1]
         flat = slices.reshape(b * s, 3, self.slice_size, self.slice_size)
-        feats = self.last_block(self.stem(flat))
-        feats = self.pool2d(feats).flatten(1)
+        with torch.autocast(flat.device.type, enabled=flat.is_cuda):
+            feats = self.last_block(self.stem(flat))
+        feats = self.pool2d(feats.float()).flatten(1)
         feats = feats.reshape(b, s, -1)
-        return self.proj(self.attn(feats))
+        return self.proj(self.norm(self.attn(feats)))

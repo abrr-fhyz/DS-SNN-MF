@@ -31,7 +31,15 @@ from config import cfg, DatasetSpec
 from MODULE.DataModule import (Sequences, cdr_to_label, make_visit, parse_sex, pick_column, read_table,
                         resolve_table_path)
 
-SUPPORTED_FEATURES = ('Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4')
+# Left + right FreeSurfer volumes, divided by intracranial volume.
+ROI_COLUMNS = {
+    'Hippocampus': ('Left-Hippocampus_volume', 'Right-Hippocampus_volume'),
+    'Amygdala': ('Left-Amygdala_volume', 'Right-Amygdala_volume'),
+    'Entorhinal': ('lh_entorhinal_volume', 'rh_entorhinal_volume'),
+    'InfLatVent': ('Left-Inf-Lat-Vent_volume', 'Right-Inf-Lat-Vent_volume'),
+}
+FREESURFER_FEATURES = ('eTIV', 'nWBV', *ROI_COLUMNS)
+SUPPORTED_FEATURES = ('Age', 'EDUC', 'MF', 'APOE4', *FREESURFER_FEATURES)
 _SESSION_ID = re.compile(r'(OAS3\d+)_MR_d(\d+)')
 _SESSION_DIR = re.compile(r'^OAS3\d+_MR_d\d+$')
 _MODALITY_DIR = re.compile(r'^(OAS3\d+)_(AV45|PIB|FDG|CT)_d(\d+)$', re.I)
@@ -92,7 +100,8 @@ def index_mri_sessions(root: Path, t1_glob: str = cfg.OASIS3_T1_GLOB) -> Dict[st
     """Map session id → raw T1 path when present; otherwise a processed ``t1.nii.gz`` / tensor path.
 
     Raw T1 wins. ``processed_v5`` is not walked as raw data; sessions with a processed tensor are
-    merged in afterward so visits (and PET/CT attachment) survive raw-MR cleanup.
+    merged in afterward so visits (and PET/CT attachment) survive raw-MR cleanup. Sessions in
+    ``cfg.OASIS3_EXCLUDED_MRI`` are left out.
     """
     found: Dict[str, str] = {}
     for dirpath, dirnames, _ in os.walk(root):
@@ -102,12 +111,14 @@ def index_mri_sessions(root: Path, t1_glob: str = cfg.OASIS3_T1_GLOB) -> Dict[st
         if sid is None:
             continue
         dirnames[:] = []
-        scans = sorted(p for p in Path(dirpath).rglob(t1_glob) if p.is_file())
+        # acq-hippocampus files are partial slabs, not whole-brain T1s, and would sort first.
+        scans = sorted(p for p in Path(dirpath).rglob(t1_glob)
+                       if p.is_file() and 'acq-hippocampus' not in p.name)
         if scans:
             found[sid] = str(scans[0])
     for sid, path in _index_processed_mri_sessions(root).items():
         found.setdefault(sid, path)
-    return found
+    return {sid: path for sid, path in found.items() if sid not in cfg.OASIS3_EXCLUDED_MRI}
 
 
 def _index_modality_dirs(root: Path, glob: str, tokens: set) -> Dict[str, str]:
@@ -213,8 +224,8 @@ def _load_demographics(path: Path, features) -> pd.DataFrame:
     return out[~out.index.duplicated()]
 
 
-def _load_freesurfer(path: Path) -> pd.DataFrame:
-    """Per-session ``eTIV`` (intracranial volume) and ``nWBV`` (brain volume / ICV)."""
+def _load_freesurfer(path: Path, features=('eTIV', 'nWBV')) -> pd.DataFrame:
+    """Per-session ``eTIV`` (intracranial volume), ``nWBV`` (brain volume / ICV) and requested ROIs / ICV."""
     df = read_table(path)
     sessions = None
     for alias in ['MR ID', 'MR_session', 'MR_ID', 'Session', 'session_label', 'FS_FSDATA_ID']:
@@ -235,6 +246,10 @@ def _load_freesurfer(path: Path) -> pd.DataFrame:
         white = pick_column(df, ['CorticalWhiteMatterVol'], 'white matter volume (BrainSegVol fallback)')
         brain = pd.to_numeric(df[gray], errors='coerce') + pd.to_numeric(df[white], errors='coerce')
     out = pd.DataFrame({'eTIV': icv.values, 'nWBV': (brain / icv).values}, index=sessions.values)
+    for name, columns in ROI_COLUMNS.items():
+        if name in features:
+            volumes = [pd.to_numeric(df[pick_column(df, [c], name)], errors='coerce') for c in columns]
+            out[name] = (sum(volumes) / icv).values
     return out[out.index.notna() & ~out.index.duplicated()]
 
 
@@ -280,8 +295,8 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
     needs_demographics = any(f in features for f in ('MF', 'EDUC', 'APOE4')) or \
         ('Age' in features and _table_exists(demo_path))   # age falls back to the CDR sheet
     demographics = _load_demographics(demo_path, features) if needs_demographics else None
-    freesurfer = _load_freesurfer(root / cfg.OASIS3_FREESURFER_FILE) \
-        if any(f in features for f in ('eTIV', 'nWBV')) else None
+    freesurfer = _load_freesurfer(root / cfg.OASIS3_FREESURFER_FILE, features) \
+        if any(f in features for f in FREESURFER_FEATURES) else None
 
     by_subject: Dict[str, List[tuple]] = {}
     for sid, path in scans.items():
@@ -302,7 +317,7 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
                 continue
             values = {'MF': _lookup(demographics, subject, 'MF'), 'EDUC': _lookup(demographics, subject, 'EDUC'),
                       'APOE4': _lookup(demographics, subject, 'APOE4'),
-                      'eTIV': _lookup(freesurfer, sid, 'eTIV'), 'nWBV': _lookup(freesurfer, sid, 'nWBV')}
+                      **{f: _lookup(freesurfer, sid, f) for f in FREESURFER_FEATURES}}
             if 'Age' in features:
                 values['Age'] = _age_at_scan(subject, day, cdr.loc[nearest], demographics)
             pet_id, pet_path = _nearest_scan(day, pet_by_subject.get(subject, []), cfg.MAX_CDR_GAP_DAYS)

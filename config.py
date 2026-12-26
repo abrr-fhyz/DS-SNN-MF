@@ -53,7 +53,7 @@ class Config:
     CLASSES     = ['CN', 'MCI', 'AD']
     NUM_CLASSES = 3
     SEED        = 42
-    NUM_WORKERS = 1
+    NUM_WORKERS = 0      # Windows workers re-import config and miss runtime settings such as --ablation
 
     # ── Data ──────────────────────────────────────────────────────────────
     DATASET    = 'oasis3'      # key of DATASETS
@@ -61,9 +61,11 @@ class Config:
     OASIS3_DIR = DATA_ROOT / "oasis3"
 
     # CDR/MMSE are excluded from inputs (they define the label). Sex is a demographic;
-    # eTIV/nWBV are imaging-derived volumes, not the diagnosis. 'APOE4' (allele count) can be added.
+    # eTIV/nWBV and the four ROI volumes (/ICV) are FreeSurfer measurements, not the diagnosis.
     DATASETS: Dict[str, dict] = {
-        'oasis3': dict(root=OASIS3_DIR, max_visits=8, train_visits='all', clinical_cols=('Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4')),
+        'oasis3': dict(root=OASIS3_DIR, max_visits=8, train_visits='all',
+                       clinical_cols=('Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4',
+                                      'Hippocampus', 'Amygdala', 'Entorhinal', 'InfLatVent')),
     }
     TRAIN_VISITS = 'all'       # None → dataset default; 'last' | 'all' (sequence accumulation)
 
@@ -77,6 +79,20 @@ class Config:
     MAX_CDR_GAP_DAYS         = 365   # max |MR/PET/CT day − CDR or MR day| for pairing
     PET_LATE_FRAME_FRAC      = 1.0 / 3.0   # mean of the last third of a 4D PET series
     CT_HU_WINDOW             = (0.0, 80.0)  # brain window on AC-CT
+
+
+    # NOTE -> THIS IS A STEP TAKEN ONLY FOR ONE PARTICULAR DEVICE DUE TO LACK OF PROPER DATA. REMOVE THESE IF EXECUTING ELSEWHERE
+    # ISSUE-> MRIs that failed the registration check (or are hippocampal slabs) and whose raw scans could not be downloaded again. The loader skips them; delete an id here once its scan has been replaced.
+    OASIS3_EXCLUDED_MRI = (
+        'OAS30038_MR_d1214', 'OAS30159_MR_d0110', 'OAS30194_MR_d6419', 'OAS30249_MR_d0091',
+        'OAS30283_MR_d0797', 'OAS30318_MR_d2975', 'OAS30318_MR_d5075', 'OAS30369_MR_d2819',
+        'OAS30452_MR_d0993', 'OAS30516_MR_d0225', 'OAS30541_MR_d2527', 'OAS30546_MR_d0530',
+        'OAS30564_MR_d0000', 'OAS30564_MR_d0432', 'OAS30564_MR_d1664', 'OAS30655_MR_d0092',
+        'OAS30660_MR_d0087', 'OAS30720_MR_d0069', 'OAS30720_MR_d0566', 'OAS30797_MR_d4575',
+        'OAS30863_MR_d0171', 'OAS30867_MR_d0161', 'OAS30867_MR_d0647', 'OAS30964_MR_d0397',
+        'OAS30990_MR_d1360', 'OAS31053_MR_d0057', 'OAS31092_MR_d0203', 'OAS31229_MR_d0025',
+        'OAS31306_MR_d0028', 'OAS31416_MR_d0025',
+    )
 
     MRI_SHAPE          = (96, 96, 96)
     PROCESSED_SUBDIR   = 'processed_v5'
@@ -94,7 +110,7 @@ class Config:
 
     # ── Ablation ──────────────────────────────────────────────────────────
     # 'full' (MRI + PET + CT + clinical) or a plus-separated subset, e.g. 'clinical', 'mri+pet'
-    ABLATION = 'full'      # 'clinical' needs no processed volumes; switch to 'full' after preprocess
+    ABLATION = 'full'      # 'clinical' alone reads no processed volumes
     ABLATION_PURE_DECISION = True  # ablations: prediction = BetP only
 
     # ── MRI / imaging encoders ────────────────────────────────────────────
@@ -102,7 +118,7 @@ class Config:
     # 'snn':             production 3D PLIF SNN (also used for PET/CT regardless)
     MRI_ENCODER = 'snn'
     PRETRAINED_2P5D_SLICE_STRIDE = 2
-    PRETRAINED_2P5D_UNFREEZE_LAST = True
+    PRETRAINED_2P5D_UNFREEZE_LAST = False   # frozen backbone: ~220 subjects cannot support fine-tuning it
 
     # ── Spiking neural network (PET/CT always; MRI when MRI_ENCODER='snn') ─
     T_STEPS          = 4
@@ -176,10 +192,10 @@ class Config:
 
     # ── Training ──────────────────────────────────────────────────────────
     BATCH_SIZE       = 1
-    GRAD_ACCUM_STEPS = 16
+    GRAD_ACCUM_STEPS = 4
     NUM_EPOCHS       = 40
     LEARNING_RATE    = 5e-5           # MRI / SNN LR when clinical is also trained
-    STANDALONE_IMAGING_LR = 3e-4     # MRI / PET / CT ablation, no clinical branch
+    STANDALONE_IMAGING_LR = 3e-4     # imaging without a jointly-trained clinical branch
     WEIGHT_DECAY     = 1e-3
     MIN_LR           = 1e-6
 

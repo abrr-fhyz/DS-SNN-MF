@@ -1,51 +1,73 @@
 # DS-SNN-MF Overview
 
-Classifies CN / MCI / AD from structural MRI and clinical features. Evidence from each source is expressed as a Dempster-Shafer basic belief assignment (BBA) over Θ = {CN, MCI, AD}, combined with a conflict-aware rule, and turned into a decision with explicit uncertainty.
+DS-SNN-MF classifies OASIS-3 subjects as CN, MCI or AD from structural MRI, PET, CT and clinical features. Each source is expressed as a Dempster-Shafer basic belief assignment (BBA) over Θ = {CN, MCI, AD}. The BBAs are combined with a conflict-aware rule and turned into a decision with explicit uncertainty.
 
-Labels come from the Clinical Dementia Rating at each visit: 0 gives CN, 0.5 gives MCI, 1 or more gives AD. CDR and MMSE are never used as inputs.
+Labels come from the Clinical Dementia Rating (CDR): 0 is CN, 0.5 is MCI, 1 or more is AD. CDR and MMSE are never inputs.
 
 ## Pipeline
 
-1. **Evidence sources.**
-   - MRI views are cropped from the registered T1 volume and encoded to a feature vector, then mapped by an evidential head to a BBA. Default encoder is ImageNet-pretrained 2.5D (`MRI_ENCODER='pretrained_2p5d'`); `MRI_ENCODER='snn'` uses the shared 3D PLIF SNN. Evidence is `softplus`; `m({c}) = e_c / S`, `m(Θ) = |Θ| / S`. PET/CT always use the SNN encoder.
-   - Clinical features pass through an MLP and an evidential head to a second BBA.
-2. **Fusion.** MRI views are folded together first, then fused with the clinical BBA. Dempster's rule is blended with a high-conflict rule by a gate `sigmoid(γ(K − κ))`, where K is the conflict mass. The high-conflict rule is `yager`, `ordinal` or `pcr5` (`cfg.CONFLICT_RULE`). Sources are discounted by branch reliability beforehand.
-3. **Decision.** When clinical is one of the sources, the decision is the pignistic probability of the fused BBA, blended toward an auxiliary clinical head as K rises (`DECISION_BLEND_MAX`). An imaging ablation with no clinical source decides by the softmax of a linear head on the encoder features.
-4. **Longitudinal accumulation.** `TemporalAccumulator` can fold per-visit BBAs over time; evaluation uses each subject's last visit.
+1. **Sources.**
+   - **MRI:** a medial-temporal crop of the registered T1, encoded by a frozen ImageNet ResNet18 over axial slices with learned attention pooling. `--mri-encoder snn` switches to the 3D spiking encoder.
+   - **PET and CT:** whole volumes, each with its own 3D spiking (PLIF) encoder. Either may be missing.
+   - **Clinical:** ten tabular features, four of them FreeSurfer regional volumes, scored by a frozen ensemble of six tabular classifiers. `--clinical-model mlp` switches to a jointly trained MLP.
+2. **Fusion.** Each BBA is discounted by a fixed branch reliability, then combined in the order MRI, PET, CT, clinical. Dempster's rule is blended with PCR5 as the conflict mass K rises.
+3. **Decision.** The full model uses the pignistic probability of the fused BBA, mixed with the clinical probabilities as K rises.
+4. **Visits.** Each subject is a sequence of up to 8 visits. Per-visit BBAs are accumulated with Dempster's rule and scored against the final visit's label.
+
+`Pipeline.md` describes each step as the code runs it. `Methodology.md` gives the formulas and leakage controls.
 
 ## Evaluation protocol
 
-- Subject-level stratified k-fold CV (`N_FOLDS`), optionally repeated (`REPEATS`, seed `SPLIT_SEED + r`). All visits of a subject stay in one split.
-- Clinical normalisation is fitted on the training subjects of each fold only.
-- `TRAIN_VISITS='last'` (default): evaluation uses the last visit of each val/test subject, matching training.
-- `TRAIN_VISITS='all'`: val/test are also full visit sequences (`SubjectDataset` + `forward_sequence`/`TemporalAccumulator`), so checkpoint selection and the primary test metrics are produced the same way as training — no cross-sectional/sequence mismatch. The secondary `evaluate_longitudinal` diagnostic only runs in `'last'` mode, where it is still informative (it tests whether post-hoc accumulation helps a last-visit-trained model); in `'all'` mode it would be redundant with `test_*` and is skipped.
-- Logistic regression and random forest run on the same folds.
-- Reported: accuracy, macro-F1, per-class F1, balanced accuracy, AUROC, Brier, ECE; selective accuracy at `SELECTIVE_COVERAGE` when ranking by `Pl − Bel` versus max probability; mean K, gate and uncertainty.
-- Out-of-fold predictions are pooled and bootstrapped over subjects (`BOOTSTRAP_ROUNDS`) to give CIs for differences between models.
+- Subject-level stratified 5-fold CV, optionally repeated (`REPEATS`, seed `SPLIT_SEED + r`). All visits of a subject stay in one split.
+- Clinical scaling and imputation are fitted on the training subjects of each fold.
+- `TRAIN_VISITS='all'` (default) uses full visit sequences for train, validation and test. `'last'` uses only the final visit for all three.
+- Logistic regression and random forest run on the same folds, using each subject's final visit.
+- Reported: accuracy, macro-F1, per-class F1, balanced accuracy, AUROC, Brier, ECE, selective accuracy at 80% coverage, mean K, gate and decision blend.
+- Out-of-fold predictions are pooled and bootstrapped over subjects to give confidence intervals for the difference between the model and each baseline.
 
-`TRAIN_VISITS` selects the protocol: `last` is the cross-sectional last-visit classifier (train/val/test all last-visit); `all` is the fully longitudinal protocol (train/val/test all full-sequence, final-visit label). OASIS-3 defaults to `last`.
+## Data in use
 
-## Results so far (OASIS-2)
+217 subjects and 447 MRI visits, with final-visit labels CN 113, MCI 72, AD 32. The download holds 223 subjects and 476 visits; 30 MRIs are excluded because they are unusable (see `OASIS3.md`). At the final visit, 89 subjects have a PET and 82 have a CT.
 
-From `Experimental Results/`: clinical-only about 0.54 macro-F1, random forest about 0.52, fusion about 0.47-0.52, MRI-only about 0.30-0.42. Fold std is 0.07-0.10 on roughly 30 test subjects, so these differences are not statistically separable. Hyperparameters had been retuned while watching test folds, so these numbers are optimistic.
+## Results so far
 
-Scores below published values are expected: three classes including MCI, subject-level splits, no label leakage, and a small cohort. `OtherModules/leaky_demo.py` shows how a leaky protocol (CDR/MMSE inputs, visit-level splits) gives inflated validation scores; do not report those.
+**All OASIS-3 results below predate the MRI exclusions.** They use 223 subjects, including the 30 unusable MRIs. Values are 5-fold means.
+
+| Run | Accuracy | Macro-F1 | AUROC |
+|---|---:|---:|---:|
+| Full, SNN MRI encoder (`full_run.txt`, run 3) | 0.565 | 0.467 | 0.713 |
+| Clinical only, 6 features (`ablation_runs_3.txt`) | 0.565 | 0.455 | 0.715 |
+| MRI only, SNN (`ablation_runs_3.txt`) | 0.413 | 0.217 | 0.547 |
+| PET only, SNN (`ablation_runs_3.txt`) | 0.304 | 0.235 | 0.463 |
+| CT only, SNN (`ablation_runs_3.txt`) | 0.318 | 0.243 | 0.470 |
+| Clinical only, 10 features (`runs/oasis3_clinical_20261224-211852`) | 0.605 | 0.512 | 0.758 |
+| Random forest, 10 features (same run) | 0.591 | 0.526 | not reported |
+| Logistic regression, 10 features (same run) | 0.569 | 0.494 | not reported |
+
+- Fusion matched the clinical branch and did not beat it.
+- The imaging-only models were at or near chance. Their training stopped after about 80 optimiser steps with every checkpoint rejected. The training schedule has since been changed; no complete imaging or full run has been recorded with it.
+- Adding the four regional volumes raised clinical-only macro-F1 from 0.455 to 0.512. The bootstrap interval against the random forest still includes zero.
+- In the separate MRI-only benchmark (`EncoderBenchmarks/README.md`), the pretrained 2.5D encoder reached AUROC 0.66 on 223 subjects, against 0.61 for the SNN.
+
+OASIS-2 results are archived in `Experimental Results/oasis2/` and `oldData/`. Their hyperparameters were tuned while watching test folds, so they are optimistic. The OASIS-2 loader is no longer in the repository.
+
+## Known limitations
+
+- PET is rescaled per scan to [0, 1], with no SUVR reference region, and AV45 and PiB scans share one encoder.
+- Branch reliabilities are fixed constants, not estimated from validation data.
+- The clinical branch contains MRI-derived volumes, so "clinical only" is not free of imaging information.
 
 ## Where things live
 
 | Topic | File |
 |-------|------|
-| Settings, dataset specs | `config.py` |
-| Loading, folds, scaling | `DataModule.py`, `OasisModule.py`, `Oasis3Module.py` |
-| BBA algebra | `DSModule.py` |
-| Model, loss | `FusionModule.py`, `LossModule.py` |
-| Training, metrics | `TrainerModule.py`, `MetricsModule.py` |
-| CV driver and run outputs | `ExperimentModule.py` |
-| Formal description | `Methodology.md` |
-| OASIS-3 setup | `OASIS3.md` |
-
-## Open items
-
-- Registered, multi-view MRI has not been validated at scale; the MRI branch is currently the weakest source.
-- A larger cohort (OASIS-3) is needed before any claim that fusion beats the tabular baseline.
-- Pretrained 3D encoders or distillation are possible if the SNN remains sample-limited.
+| Settings, dataset spec, excluded MRIs | `config.py` |
+| OASIS-3 loader | `Oasis3Module.py` |
+| Folds, scaling, datasets | `MODULE/DataModule.py` |
+| Encoders | `MODULE/Imaging2p5D.py`, `MODULE/SNNModule.py` |
+| Clinical models | `MODULE/ClinicalEnsemble.py`, `MODULE/ClinicalMLP.py` |
+| BBA algebra | `MODULE/DSModule.py` |
+| Model, visit accumulation, loss | `MODULE/FusionModule.py`, `MODULE/LongitudinalModule.py`, `MODULE/LossModule.py` |
+| Training, metrics | `MODULE/TrainerModule.py`, `MODULE/MetricsModule.py` |
+| CV driver and run outputs | `ExperimentModule.py`, `main.py` |
+| Preprocessing, baselines, leakage demo | `OtherModules/` |

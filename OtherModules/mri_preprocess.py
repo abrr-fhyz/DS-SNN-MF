@@ -1,29 +1,28 @@
 """Offline OASIS-3 imaging preprocessing (run once before training).
 
-MRI (unchanged)
----------------
+MRI
+---
   1. Load the raw T1 preserving NIfTI affine, orientation and spacing.
   2. Skull-strip with HD-BET on GPU. No fallback: a failure is recorded in the run summary.
   3. N4 bias-field correction inside the HD-BET brain mask (SimpleITK).
-  4. Multiresolution Mattes-MI *affine* registration to the TemplateFlow
+  4. Multiresolution Mattes-MI rigid + *affine* registration to the TemplateFlow
      ``MNI152NLin2009cAsym`` 1 mm T1w brain, on the true physical grids.
   5. One resample onto a FIXED MNI reference grid (identical for every subject and split).
   6. Per-subject intensity normalisation and an optional soft GM channel.
 
 PET / CT (no skull-strip)
 -------------------------
-  PET: collapse a 4D series to the mean of the last third of frames, then affine to MNI
+  PET: collapse a 4D series to the mean of the last third of frames, then rigid + affine to MNI
   (paired T1 in MNI if that MRI is already processed).
-  CT: clip to a brain HU window, then the same affine. Bone is kept.
+  CT: clip to a brain HU window, then the same registration, scored on the whole image. Bone is kept.
 
 Output per session ``<MRI_PROCESSED_DIR>/<session_id>/``:
     tensor_DxHxW.pt; MRI also writes t1.nii.gz, mask.nii.gz, [gm.nii.gz], meta.json
 
 Usage (from the project root)::
 
-    python -m OtherModules.mri_preprocess --modality mri --limit 1 --chunk 1 --workers 1 --force
-    python -m OtherModules.mri_preprocess --chunk 1 --workers 1
-    python -m OtherModules.mri_preprocess --modality pet
+    python -m OtherModules.mri_preprocess                          # everything still missing
+    python -m OtherModules.mri_preprocess --modality ct --force    # redo one modality
 
 Requires nibabel, SimpleITK, templateflow. MRI also needs the ``hd-bet`` CLI on PATH.
 """
@@ -255,26 +254,50 @@ def n4_bias_correct(img, mask):
         return img
 
 
-def register_to_mni(brain_img, brain_mask, fixed_img, reference_img):
-    """Multires Mattes MI affine to MNI, resampled once onto the fixed reference grid."""
+def register_to_mni(brain_img, brain_mask, fixed_img, reference_img, mask_metric: bool = True):
+    """Rigid then affine Mattes-MI registration to MNI, resampled once onto the reference grid.
+
+    The rigid stage starts from both the image centres and the centres of mass and keeps the better
+    fit; a direct affine from the image centres alone left many scans zoomed, rotated or off-grid.
+    ``mask_metric`` scores the fit inside ``brain_mask`` only. Turn it off for CT: its foreground mask
+    includes skull and table, and the masked score then rewards pushing the head off the grid.
+    """
     sitk = _sitk()
-    initial = sitk.CenteredTransformInitializer(
-        fixed_img, brain_img, sitk.AffineTransform(3), sitk.CenteredTransformInitializerFilter.GEOMETRY)
-    reg = sitk.ImageRegistrationMethod()
-    reg.SetMetricAsMattesMutualInformation(numberOfHistogramBins=32)
-    reg.SetMetricSamplingStrategy(reg.RANDOM)
-    reg.SetMetricSamplingPercentage(0.2)
-    reg.SetInterpolator(sitk.sitkLinear)
-    reg.SetOptimizerAsGradientDescent(learningRate=1.0, numberOfIterations=80,
-                                      convergenceMinimumValue=1e-6, convergenceWindowSize=10)
-    reg.SetOptimizerScalesFromPhysicalShift()
-    reg.SetInitialTransform(initial, inPlace=False)
-    reg.SetShrinkFactorsPerLevel([4, 2, 1])
-    reg.SetSmoothingSigmasPerLevel([2, 1, 0])
-    reg.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
-    if brain_mask is not None:
-        reg.SetMetricMovingMask(brain_mask)
-    tx = reg.Execute(fixed_img, brain_img)
+
+    def run(initial):
+        reg = sitk.ImageRegistrationMethod()
+        reg.SetMetricAsMattesMutualInformation(numberOfHistogramBins=32)
+        reg.SetMetricSamplingStrategy(reg.RANDOM)
+        reg.SetMetricSamplingPercentage(0.2, cfg.SEED)
+        reg.SetInterpolator(sitk.sitkLinear)
+        reg.SetOptimizerAsGradientDescent(learningRate=1.0, numberOfIterations=80,
+                                          convergenceMinimumValue=1e-6, convergenceWindowSize=10)
+        reg.SetOptimizerScalesFromPhysicalShift()
+        reg.SetInitialTransform(initial, inPlace=True)
+        reg.SetShrinkFactorsPerLevel([4, 2, 1])
+        reg.SetSmoothingSigmasPerLevel([2, 1, 0])
+        reg.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
+        if mask_metric:
+            reg.SetMetricMovingMask(brain_mask)
+        reg.Execute(fixed_img, brain_img)
+        return reg.GetMetricValue(), initial          # metric is negative MI: lower is better
+
+    centre = sitk.CenteredTransformInitializerFilter
+    fits = []
+    for mode in (centre.GEOMETRY, centre.MOMENTS):
+        start = sitk.CenteredTransformInitializer(fixed_img, brain_img, sitk.Euler3DTransform(), mode)
+        try:
+            fits.append(run(sitk.Euler3DTransform(start)))
+        except RuntimeError:                          # this start has no overlap; the other may
+            continue
+    if not fits:
+        raise RuntimeError("rigid registration failed from every starting point")
+    rigid = min(fits, key=lambda fit: fit[0])[1]
+    tx = sitk.AffineTransform(3)
+    tx.SetCenter(rigid.GetCenter())
+    tx.SetMatrix(rigid.GetMatrix())
+    tx.SetTranslation(rigid.GetTranslation())
+    _, tx = run(tx)
     warped = sitk.Resample(brain_img, reference_img, tx, sitk.sitkLinear, 0.0, sitk.sitkFloat32)
     warped_mask = sitk.Resample(brain_mask, reference_img, tx, sitk.sitkNearestNeighbor, 0, sitk.sitkUInt8)
     return warped, warped_mask
@@ -411,7 +434,8 @@ def finish_plain_session(job: dict) -> dict:
             fixed = reference = _read(Path(job['fixed_path']))
         else:
             fixed, reference = _template(job['template_path'], shape)
-        warped, warped_mask = register_to_mni(img, _foreground_mask(img), fixed, reference)
+        warped, warped_mask = register_to_mni(img, _foreground_mask(img), fixed, reference,
+                                              mask_metric=job['kind'] != 'ct')
         data = sitk.GetArrayFromImage(warped).astype(np.float32)
         mask_np = sitk.GetArrayFromImage(warped_mask).astype(bool)
         if not mask_np.any():
@@ -457,7 +481,9 @@ def _run_mri_preprocess(out_dir: Path, use_gm: Optional[bool], force: bool, offs
     end = offset + limit if limit is not None else len(sessions)
     window = sessions[offset:end]
     tensor_path = lambda mid: out_dir / mid / processed_tensor_path(mid).name  # noqa: E731
-    pending = [(mid, raw) for mid, raw in window if force or not tensor_path(mid).exists()]
+    # Raw scan deleted: ``raw`` is the processed image itself, so --force must not run on it again.
+    pending = [(mid, raw) for mid, raw in window
+               if not tensor_path(mid).exists() or (force and Path(raw).parent != out_dir / mid)]
     template_path = fetch_mni_template()
     print(f"Dataset {cfg.DATASET}: {len(sessions)} sessions | window [{offset}:{end}] = {len(window)} | "
           f"to process {len(pending)} | out {out_dir} | template {template_path} | hd-bet {HD_BET_DEVICE} | "
@@ -507,6 +533,12 @@ def _run_mri_preprocess(out_dir: Path, use_gm: Optional[bool], force: bool, offs
     print(f"Done. ok={ok} skip={skipped} fail={len(failures)}")
 
 
+def _paired_mri_changed(out_dir: Path, mri: Optional[str]) -> bool:
+    """True if a processed PET/CT was aligned to a different MRI than the one it is attached to now."""
+    meta = out_dir / 'meta.json'
+    return meta.exists() and json.loads(meta.read_text()).get('paired_mri') != mri
+
+
 def run_plain_preprocess(kind: str, out_dir: Path, force: bool = False, offset: int = 0,
                          limit: Optional[int] = None, workers: int = 1) -> None:
     id_key, path_key = ('pet_id', 'pet_path') if kind == 'pet' else ('ct_id', 'ct_path')
@@ -517,7 +549,8 @@ def run_plain_preprocess(kind: str, out_dir: Path, force: bool = False, offset: 
     end = offset + limit if limit is not None else len(sessions)
     window = sessions[offset:end]
     tensor_path = lambda sid: out_dir / sid / processed_tensor_path(sid).name  # noqa: E731
-    pending = [(sid, raw, mri) for sid, raw, mri in window if force or not tensor_path(sid).exists()]
+    pending = [(sid, raw, mri) for sid, raw, mri in window if force or not tensor_path(sid).exists()
+               or _paired_mri_changed(out_dir / sid, mri)]
     template_path = fetch_mni_template()
     print(f"{kind.upper()}: {len(sessions)} attached | window [{offset}:{end}] = {len(window)} | "
           f"to process {len(pending)} | out {out_dir}")

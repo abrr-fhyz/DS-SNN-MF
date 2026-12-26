@@ -1,6 +1,6 @@
 # Running on OASIS-3
 
-The OASIS-3 loader (`Oasis3Module.py`) was written to the standard NITRC-IR download layout without access to the data. Column names and file layout are therefore assumptions. A wrong name raises an error that lists the columns actually present; fix it by editing the alias lists in `Oasis3Module.py` or the file names in `config.py`.
+`Oasis3Module.py` loads the NITRC-IR download of OASIS-3. It currently yields 217 subjects and 447 MRI visits (final-visit labels: CN 113, MCI 72, AD 32), with 94 PET and 95 CT sessions attached. If a table uses a column name the loader does not know, it raises an error listing the columns it found; add the name to the alias lists in `Oasis3Module.py`.
 
 ## Expected files
 
@@ -9,15 +9,28 @@ Under `data/oasis3/`:
 ```
 OASIS3_UDSb4_cdr.csv            CDR per clinical visit            (required: labels)
 OASIS3_demographics.csv         sex, education, APOE, age at entry (needed for MF, EDUC, APOE4, Age)
-OASIS3_Freesurfer_output.csv    ICV, brain volume per MR session   (needed for eTIV, nWBV)
+OASIS3_Freesurfer_output.csv    ICV, brain volume per MR session   (needed for eTIV, nWBV, ROI volumes)
 OAS30001_MR_d0129/.../*T1w.nii.gz          one folder per MR session
 OAS30001_AV45_d0129/.../*_pet.nii.gz       PET (AV45 / PIB / FDG); optional
 OAS30001_CT_d0129/.../*_CT.nii.gz          CT; optional
 ```
 
-A BIDS layout is also recognised for T1: `sub-OAS30001/ses-d0129/anat/*T1w.nii.gz`. Where a session has several runs, the first in sorted order is used. File names and globs are in `config.py` (`OASIS3_*_FILE`, `OASIS3_T1_GLOB`, `OASIS3_PET_GLOB`, `OASIS3_CT_GLOB`).
+A BIDS layout is also recognised for T1: `sub-OAS30001/ses-d0129/anat/*T1w.nii.gz`. Where a session has several runs, the first in sorted order is used; `acq-hippocampus` files are skipped because they are partial slabs. File names and globs are in `config.py` (`OASIS3_*_FILE`, `OASIS3_T1_GLOB`, `OASIS3_PET_GLOB`, `OASIS3_CT_GLOB`).
 
-After MRI preprocess, raw MR folders may be deleted to save space: the loader falls back to `processed_v5/<session>/tensor_*.pt` (preferring that session's `t1.nii.gz` as the path placeholder) so visits and PET/CT attachment still work. Raw PET/CT are still required until those modalities are preprocessed.
+Most raw MR folders have been deleted after preprocessing to save space. The loader falls back to `processed_v5/<session>/` for those sessions, so their visits still load. Raw PET and CT folders must stay on disk: the loader finds PET and CT sessions only through them.
+
+## Excluded MRIs
+
+`cfg.OASIS3_EXCLUDED_MRI` lists 30 MRI sessions that the loader skips. They came out of registration misaligned (correlation with the median processed MRI below 0.8) or are partial hippocampal slabs (three of them). Their raw scans had been deleted and could not be downloaded again, so they cannot be reprocessed. Scores and file names are in `data/registration_qc_details.csv`.
+
+Effect of the exclusion:
+
+- Six subjects are lost because that MRI was their only visit: OAS30159, OAS30546, OAS30655, OAS31053, OAS31306, OAS31416.
+- Two subjects get a different target because their final visit changed: OAS30318 (MCI to CN) and OAS30990 (AD to MCI).
+- A PET or CT that was attached to an excluded MRI moves to another MRI of the same subject if one is within 365 days. Otherwise it is not used.
+- OAS30194 has more than 8 visits, so an older scan (`OAS30194_MR_d5837`) moves into its last 8.
+
+To restore a session, download its raw T1, move its old `processed_v5/<session>` folder away, delete its id from the list, and run the preprocessing again.
 
 ## Column aliases
 
@@ -40,7 +53,7 @@ Matching is case-insensitive and ignores spaces and punctuation.
 ## How scans become labelled visits
 
 - Session ids look like `OAS30001_MR_d0129`; the number is days since study entry.
-- Each MR session is paired with the CDR visit nearest in days. Pairs further apart than `cfg.MAX_CDR_GAP_DAYS` (default 365, a chosen assumption, not from OASIS documentation) are dropped. Tighten it for cleaner labels at the cost of fewer visits.
+- Each MR session is paired with the CDR visit nearest in days. Pairs further apart than `cfg.MAX_CDR_GAP_DAYS` (365 by default; our choice, not an OASIS rule) are dropped. Tighten it for cleaner labels at the cost of fewer visits.
 - The nearest PET and nearest CT within the same 365-day window of the MR day are attached to that visit. Mixed tracers share one PET encoder. A visit with no PET or CT still enters the dataset; fusion uses a vacuous mass for the missing source.
 - Age at scan is `AgeatEntry + day/365.25` when demographics are present, otherwise it is taken from the CDR sheet and shifted by the day offset.
 - `eTIV` is the FreeSurfer intracranial volume and `nWBV` is brain volume / ICV, where brain volume is `BrainSegVol` or, in the released table, `TotalGrayVol + CorticalWhiteMatterVol`.
@@ -48,22 +61,27 @@ Matching is case-insensitive and ignores spaces and punctuation.
 
 ## Features
 
-`cfg.DATASETS['oasis3']['clinical_cols']` defaults to `Age, EDUC, MF, eTIV, nWBV`. `APOE4` (allele count) is also supported; add it to the tuple to use it. `SES` and `ASF` do not exist in OASIS-3. CDR and MMSE must stay out of the inputs.
+`cfg.DATASETS['oasis3']['clinical_cols']` defaults to `Age, EDUC, MF, eTIV, nWBV, APOE4` plus four FreeSurfer ROI volumes: `Hippocampus, Amygdala, Entorhinal, InfLatVent` (left + right, divided by intracranial volume). The clinical branch therefore contains MRI-derived measurements; say so when reporting a clinical-only ablation. `SES` and `ASF` do not exist in OASIS-3. CDR and MMSE must stay out of the inputs.
 
 ## Steps
 
 ```bash
-python -m OtherModules.mri_preprocess --modality mri --limit 1 --chunk 1 --workers 1 --force
-python -m OtherModules.mri_preprocess --chunk 1 --workers 1
-python main.py --ablation full
+python -m OtherModules.mri_preprocess        # MRI, then PET, then CT; finished sessions are skipped
+python main.py                               # full model, 5-fold CV
 ```
 
-Check the smoke test output (`data/oasis3/processed_v5/<session>/t1.nii.gz`) visually before processing everything. Keep `--chunk 1` on an 8 GB GPU: HD-BET v2 hardcodes four nnU-Net preprocess workers, and a folder of several T1s is what raises “Background workers died”. HD-BET expects output files named after the inputs; if your version names them differently, `_locate` in `mri_preprocess.py` is the place to adjust.
+MRI must be processed before PET and CT, because PET and CT are registered to their paired MRI's `t1.nii.gz`. A PET or CT is redone automatically when its paired MRI session changes. `--modality mri|pet|ct` runs one modality.
+
+`--force` redoes finished sessions. It skips MRIs whose raw scan was deleted, since only the processed copy is left.
+
+Registration is rigid, then affine, with mutual information. MRI and PET are scored inside a foreground mask. CT is scored on the whole image, because the masked score can push the head off the grid. Check a few outputs in `processed_v5/<session>/` by eye after processing; a run that reports `ok` can still be misaligned.
+
+Keep `--chunk 1` on an 8 GB GPU: HD-BET v2 hardcodes four nnU-Net preprocess workers, and a folder of several T1s is what raises “Background workers died”. `_locate` in `mri_preprocess.py` handles the output names of HD-BET v1 and v2.
 
 ## Training choices
 
-OASIS-3 defaults to `train_visits='last'`: one sample per subject for train, val, and test, and splits stay subject-level. `--train-visits all` makes train, val, **and** test all full visit sequences (Dempster accumulation, final-visit label) — val checkpoint selection and the primary test metrics use the same `forward_sequence` path as training. `--ablation` is `full` or a plus-separated subset of `mri`, `pet`, `ct`, `clinical`. Imaging ablations with no clinical source train a classifier on the encoder rather than deciding by BetP; see `docs/Pipeline.md`.
+`cfg.TRAIN_VISITS` is `'all'`: train, validation and test all use full visit sequences, accumulated with Dempster's rule and scored on the final-visit label. `--train-visits last` uses only each subject's final visit for all three. Splits are subject-level either way. `--ablation` is `full` or a plus-separated subset of `mri`, `pet`, `ct`, `clinical`. Imaging ablations with no clinical source train a softmax classifier on the encoder features; see `docs/Pipeline.md`.
 
 ## Tuning discipline
 
-The OASIS-2 hyperparameters were tuned on test folds and should not be carried over as a result. On OASIS-3, tune only on validation splits (or a separate subject hold-out), then run the test CV once and report it with the baseline rows and bootstrap CIs from `summary.json`.
+The Dempster-Shafer settings started from OASIS-2 values that were tuned while watching test folds. On OASIS-3, tune only on validation splits, then run the test CV once and report it with the baseline rows and bootstrap CIs from `summary.json`.

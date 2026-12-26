@@ -39,3 +39,10 @@ def test_snn_mri_encoder_still_selectable(monkeypatch):
     from MODULE.SNNModule import SNN3DEncoder
     model = DSSNMMF()
     assert isinstance(model.shared_encoder, SNN3DEncoder)
+
+
+def test_backbone_batchnorm_stays_frozen_in_training():
+    encoder = Pretrained2p5DEncoder(slice_stride=8).train()
+    before = encoder.stem[1].running_mean.clone()
+    encoder(torch.rand(1, 1, 16, 16, 16))
+    assert encoder.attn.training and torch.equal(encoder.stem[1].running_mean, before)

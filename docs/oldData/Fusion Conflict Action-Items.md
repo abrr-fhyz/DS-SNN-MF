@@ -1,3 +1,5 @@
+> Archived. This document describes the earlier OASIS-2 work or its planning, not the current code. See `docs/Pipeline.md` for the current system.
+
 # DS-SNN-MF Fusion Conflict Action-Items
 
 *AIM: This document presents a detailed analysis of the fusion failure and action items for the amygdala-ROI fusion conflict --- response to the processed-MRI update*

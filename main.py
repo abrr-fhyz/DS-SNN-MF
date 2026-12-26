@@ -27,7 +27,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--repeats', type=int, default=cfg.REPEATS, help='repeated CV with different split seeds')
     p.add_argument('--train-visits', choices=['last', 'all'], default=None,
                    help="last: one visit per subject; all: sequence accumulation over visits "
-                        "(final-visit label; default: per dataset)")
+                        "(final-visit label; default: config)")
     p.add_argument('--seed', type=int, default=cfg.SEED)
     p.add_argument('--single-split', action='store_true', help='one train/val/test split instead of CV')
     p.add_argument('--out-dir', default=str(cfg.OUT_DIR))
@@ -42,7 +42,8 @@ def apply_args(args: argparse.Namespace) -> None:
     cfg.DATASET, cfg.ABLATION = args.dataset, args.ablation
     parse_ablation(cfg.ABLATION)
     cfg.N_FOLDS, cfg.REPEATS, cfg.SEED = args.folds, args.repeats, args.seed
-    cfg.TRAIN_VISITS = args.train_visits
+    if args.train_visits:
+        cfg.TRAIN_VISITS = args.train_visits
     cfg.USE_CV = not args.single_split
     cfg.OUT_DIR = Path(args.out_dir)
     if args.clinical_model:

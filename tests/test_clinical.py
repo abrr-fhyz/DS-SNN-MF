@@ -33,7 +33,7 @@ def test_dssnnmf_mlp_and_ensemble_forward(monkeypatch):
     monkeypatch.setattr(cfg, 'ABLATION', 'clinical')
     monkeypatch.setattr(cfg, 'CLINICAL_MODEL', 'mlp')
     mlp_model = DSSNMMF()
-    x = torch.randn(3, 5)
+    x = torch.randn(3, len(cfg.CLINICAL_COLS))
     out = mlp_model(clinical=x)
     assert out['decision'].shape == (3, 3) and out['m_fused'].shape == (3, 8)
 
@@ -41,7 +41,7 @@ def test_dssnnmf_mlp_and_ensemble_forward(monkeypatch):
     monkeypatch.setattr(cfg, 'CLINICAL_ENSEMBLE_MEMBERS', ('rf', 'extratrees'))
     ens_model = DSSNMMF()
     rng = np.random.default_rng(1)
-    X = rng.normal(size=(24, 5))
+    X = rng.normal(size=(24, len(cfg.CLINICAL_COLS)))
     y = np.array([0, 1, 2] * 8)
     ens_model.clinical_encoder.fit(X, y)
     out = ens_model(clinical=torch.tensor(X[:3], dtype=torch.float32))
@@ -55,7 +55,7 @@ def test_clinical_only_ensemble_skips_neural_training(monkeypatch, tmp_path):
     monkeypatch.setattr(cfg, 'CLINICAL_ENSEMBLE_MEMBERS', ('rf', 'extratrees'))
     model = DSSNMMF()
     rng = np.random.default_rng(2)
-    X = rng.normal(size=(24, 5))
+    X = rng.normal(size=(24, len(cfg.CLINICAL_COLS)))
     y = np.array([0, 1, 2] * 8)
     model.clinical_encoder.fit(X, y)
     assert build_param_groups(model) == []

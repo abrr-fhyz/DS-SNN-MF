@@ -64,7 +64,7 @@ def build_loaders(data: Dict[str, Sequences]):
     """
     sequence_train = cfg.spec.train_visits == 'all'
     if sequence_train:
-        train_ds = SubjectDataset(data['train'])
+        train_ds = SubjectDataset(data['train'], augment=True)
         labels = subject_final_labels(data['train'])
         counts = [labels.count(c) for c in range(cfg.NUM_CLASSES)]
         seq_kwargs = dict(collate_fn=longitudinal_collate_fn)
@@ -123,14 +123,16 @@ def _clinical_xy(sequences: Sequences, visits: str) -> Tuple[np.ndarray, np.ndar
 
 def run_split(data: Dict[str, Sequences], device: torch.device, ckpt_path: str) -> Tuple[dict, Predictions]:
     """Train on ``data['train']``, select on val, evaluate once on test."""
-    imaging_only = not cfg.uses('clinical') and any(cfg.uses(s) for s in ('mri', 'pet', 'ct'))
+    # Also applies with the frozen clinical ensemble: imaging is then the only part being trained.
+    imaging_only = any(cfg.uses(s) for s in ('mri', 'pet', 'ct')) and \
+        (not cfg.uses('clinical') or cfg.clinical_is_ensemble())
     saved_schedule = None
     if imaging_only:
         saved_schedule = (cfg.ENCODER_DROPOUT, cfg.FOCAL_GAMMA, cfg.USE_LOSS_CLASS_WEIGHTS)
         cfg.ENCODER_DROPOUT = 0.10
         cfg.FOCAL_GAMMA = 1.0
         cfg.USE_LOSS_CLASS_WEIGHTS = False
-        log.info(f"  Imaging-only schedule: lr={cfg.STANDALONE_IMAGING_LR} dropout=0.10 "
+        log.info(f"  Imaging schedule: lr={cfg.STANDALONE_IMAGING_LR} dropout=0.10 "
                  "focal_gamma=1.0 loss_class_weights=False")
     try:
         return _run_split(data, device, ckpt_path)
@@ -278,9 +280,19 @@ def _plan_folds(sequences: Sequences) -> List[List[Dict[str, np.ndarray]]]:
             for r in range(cfg.REPEATS)]
 
 
+def _drop_unscanned(sequences: Sequences) -> Sequences:
+    """PET-/CT-only runs: drop visits (and subjects) without an active scan, which would otherwise
+    be scored on a constant prediction."""
+    if cfg.uses('mri') or cfg.uses('clinical'):
+        return sequences
+    keys = [f'{s}_id' for s in ('pet', 'ct') if cfg.uses(s)]
+    kept = [[v for v in seq if any(v.get(k) for k in keys)] for seq in sequences]
+    return [seq for seq in kept if seq]
+
+
 def run_experiment(device: torch.device, sequences: Optional[Sequences] = None,
                    run_dir: Optional[Path] = None) -> dict:
-    sequences = sequences if sequences is not None else load_dataset()
+    sequences = _drop_unscanned(sequences if sequences is not None else load_dataset())
     labels = subject_labels(sequences)
     log.info(f"Dataset {cfg.DATASET}: {len(sequences)} subjects | final-label counts {cfg.CLASSES} = "
              f"{[int((labels == c).sum()) for c in range(cfg.NUM_CLASSES)]}")

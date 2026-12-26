@@ -1,3 +1,5 @@
+> Archived. This document describes the earlier OASIS-2 work or its planning, not the current code. See `docs/Pipeline.md` for the current system.
+
 # DS-SNN: A Dempster-Shafer Evidential Spiking Neural Network Framework for Dementia Classification
 
 ## Overview

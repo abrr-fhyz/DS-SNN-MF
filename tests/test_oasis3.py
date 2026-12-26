@@ -175,3 +175,26 @@ def test_errors_are_explicit(root):
         load_sequences(spec(root))
     with pytest.raises(FileNotFoundError):
         load_sequences(spec(root / 'missing'))
+
+
+def test_hippocampal_slab_is_never_picked_as_t1(root):
+    folder = root / 'OAS30001_MR_d0100' / 'anat1'
+    touch(folder / 'sub-OAS30001_ses-d0100_acq-hippocampus_T1w.nii.gz')
+    assert 'run-01' in index_mri_sessions(root)['OAS30001_MR_d0100']
+
+
+def test_roi_volumes_are_summed_and_icv_normalised(root):
+    pd.DataFrame({'MR_session': ['OAS30001_MR_d0100'], 'IntraCranialVol': [1000.0], 'BrainSegVol': [700.0],
+                  'Left-Hippocampus_volume': [2.0], 'Right-Hippocampus_volume': [3.0],
+                  }).to_csv(root / cfg.OASIS3_FREESURFER_FILE, index=False)
+    seqs = {s[0]['subject_id']: s for s in load_sequences(spec(root, ('Hippocampus',)))}
+    assert seqs['OAS30001'][0]['clinical_raw'][0] == pytest.approx(0.005)
+
+
+def test_excluded_mri_is_skipped_and_its_ct_moves_to_a_kept_visit(root, monkeypatch):
+    touch(root / "OAS30001_CT_d0400" / "CT1" / "sub-OAS30001_sess-d0400_CT.nii.gz")
+    assert load_sequences(spec(root))[0][1]['ct_id'] == 'OAS30001_CT_d0400'
+    monkeypatch.setattr(cfg, 'OASIS3_EXCLUDED_MRI', ('OAS30001_MR_d0500', 'OAS30002_MR_d0050'))
+    seqs = load_sequences(spec(root))
+    assert [[v['mri_id'] for v in s] for s in seqs] == [['OAS30001_MR_d0100', 'OAS30001_MR_d1000']]
+    assert seqs[0][0]['ct_id'] == 'OAS30001_CT_d0400'

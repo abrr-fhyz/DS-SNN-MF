@@ -30,17 +30,16 @@ def _trainable(params) -> list:
 
 def build_param_groups(model: DSSNMMF) -> List[dict]:
     """Clinical branch + aux head train at CLINICAL_LR, imaging encoders at LEARNING_RATE.
-    Models without both a clinical branch and an imaging branch use one group.
+    Imaging without a jointly-trained clinical branch uses one group at STANDALONE_IMAGING_LR.
     Empty groups are dropped (frozen clinical ensemble has no neural parameters)."""
     imaging = model.use_mri or model.use_pet or model.use_ct
     all_params = _trainable(model.parameters())
     if not all_params:
         return []
-    if imaging and not model.use_clinical:
+    if imaging and (not model.use_clinical or getattr(model, 'uses_ensemble', False)):
         return [{'params': all_params, 'lr': cfg.STANDALONE_IMAGING_LR}]
-    if not (imaging and model.use_clinical) or getattr(model, 'uses_ensemble', False):
-        lr = cfg.LEARNING_RATE if imaging else cfg.CLINICAL_LR
-        return [{'params': all_params, 'lr': lr}]
+    if not imaging:
+        return [{'params': all_params, 'lr': cfg.CLINICAL_LR}]
     hot_mods = [getattr(model, name, None) for name in ('clinical_encoder', 'ds_clinical', 'aux_head')]
     hot = _trainable(p for mod in hot_mods if mod is not None for p in mod.parameters())
     hot_ids = {id(p) for p in hot}
@@ -229,7 +228,7 @@ class Trainer:
         freeze_epochs = max(int(getattr(cfg, 'FREEZE_ENCODER_EPOCHS', 0) or 0), 0)
         imaging = self.model.use_mri or self.model.use_pet or self.model.use_ct
         encoders_frozen = False
-        if freeze_epochs > 0 and self.model.use_clinical and imaging:
+        if freeze_epochs > 0 and self.model.use_clinical and imaging and not self.model.uses_ensemble:
             n = set_imaging_encoders_trainable(self.model, False)
             encoders_frozen = n > 0
             if encoders_frozen:
@@ -261,7 +260,8 @@ class Trainer:
                     log.info(f"  ✓ New best (score={score:.4f}, val_acc={val['acc']:.4f}, "
                              f"macro_f1={val['macro_f1']:.4f}, bal_acc={val['bal_acc']:.4f})")
                 else:
-                    stale += 1
+                    # Patience only runs once a checkpoint exists; rejected early epochs must not end training.
+                    stale += int(self.best_score >= 0)
                     if reason and epoch % verbose_every == 0:
                         log.info(f"  ✗ Skip checkpoint: {reason}")
 

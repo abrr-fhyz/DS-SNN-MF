@@ -10,6 +10,7 @@ import ExperimentModule as exp
 from config import cfg, parse_ablation
 from MODULE.DataModule import load_dataset, make_stratified_folds, set_seed, split_sequences
 from MODULE.FusionModule import DSSNMMF
+from MODULE.LossModule import DSSNNLoss
 from OtherModules.baselines import run_baselines
 
 SHAPE = (16, 16, 16)
@@ -53,10 +54,11 @@ def synthetic(tmp_path, monkeypatch):
     pd.DataFrame(fs_rows).to_csv(tmp_path / cfg.OASIS3_FREESURFER_FILE, index=False)
 
     monkeypatch.setitem(cfg.DATASETS['oasis3'], 'root', tmp_path)
+    monkeypatch.setitem(cfg.DATASETS['oasis3'], 'clinical_cols', ('Age', 'EDUC', 'MF', 'eTIV', 'nWBV'))
     for key, value in dict(DATASET='oasis3', MRI_SHAPE=SHAPE, VIEW_SHAPE=SHAPE, NUM_EPOCHS=2, MIN_EPOCHS=1,
                            CHECKPOINT_WARMUP=1, PATIENCE=1, N_FOLDS=2, REPEATS=1, USE_CV=True, BATCH_SIZE=4,
                            GRAD_ACCUM_STEPS=1, NUM_WORKERS=0, BOOTSTRAP_ROUNDS=20, CKPT_MAX_OVERFIT_GAP=1.0,
-                           FREEZE_ENCODER_EPOCHS=0,
+                           FREEZE_ENCODER_EPOCHS=0, MRI_ENCODER='snn',
                            OUT_DIR=tmp_path / 'runs', ABLATION='full',
                            CLINICAL_ENSEMBLE_MEMBERS=('rf', 'extratrees', 'svm')).items():
         monkeypatch.setattr(cfg, key, value)
@@ -70,6 +72,27 @@ def test_oasis3_loader_on_synthetic_tree(synthetic):
     assert [s[-1]['label'] for s in sequences[:3]] == [0, 1, 2]
     assert sequences[0][0]['pet_id'] == f"{sequences[0][0]['subject_id']}_AV45_d0300"
     assert sequences[0][0]['ct_id'] == f"{sequences[0][0]['subject_id']}_CT_d0300"
+
+
+def test_pet_only_drops_visits_without_a_scan(synthetic, monkeypatch):
+    sequences = load_dataset()
+    sequences[0] = [{**v, 'pet_id': None} for v in sequences[0]]
+    sequences[1][0]['pet_id'] = None
+    monkeypatch.setattr(cfg, 'ABLATION', 'pet')
+    kept = exp._drop_unscanned(sequences)
+    assert len(kept) == 23 and len(kept[0]) == 1
+    monkeypatch.setattr(cfg, 'ABLATION', 'full')
+    assert exp._drop_unscanned(sequences) is sequences
+
+
+def test_ensemble_run_trains_imaging_directly(synthetic, monkeypatch):
+    monkeypatch.setattr(cfg, 'CLINICAL_MODEL', 'ensemble')
+    model = DSSNMMF()
+    model.clinical_encoder.fit(np.random.default_rng(0).normal(size=(24, 5)), np.arange(24) % 3)
+    out = model(mri=torch.rand(2, 1, *SHAPE), pet=torch.rand(2, 1, *SHAPE), ct=torch.rand(2, 1, *SHAPE),
+                clinical=torch.randn(2, 5))
+    DSSNNLoss()(out, torch.tensor([0, 2]))['aux'].backward()
+    assert model.ds_layers['mtl'].net[0].weight.grad.abs().sum() > 0
 
 
 def test_parse_ablation_full_and_subsets():
