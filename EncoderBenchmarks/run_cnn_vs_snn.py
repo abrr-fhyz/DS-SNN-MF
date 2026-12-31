@@ -44,7 +44,7 @@ def main() -> None:
 
     rows = []
     for name, build in (
-        ('snn_current', lambda: EncoderClassifier(SNN3DEncoder(in_ch=1, dropout=IMAGING_DROPOUT))),
+        ('snn_current', lambda: EncoderClassifier(SNN3DEncoder(in_ch=1, T=4, dropout=IMAGING_DROPOUT))),
         ('cnn_plain', lambda: EncoderClassifier(CNN3DEncoder(in_ch=1, dropout=IMAGING_DROPOUT))),
     ):
         log.info(f"\n  === {name} ===")

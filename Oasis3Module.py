@@ -289,6 +289,10 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
     unknown = [f for f in features if f not in SUPPORTED_FEATURES]
     if unknown:
         raise ValueError(f"OASIS-3 clinical columns {unknown} unsupported; choose from {SUPPORTED_FEATURES}")
+    roi = list(spec.mri_roi_cols)
+    unknown = [f for f in roi if f not in FREESURFER_FEATURES]
+    if unknown:
+        raise ValueError(f"OASIS-3 MRI volumes {unknown} unsupported; choose from {FREESURFER_FEATURES}")
 
     scans = index_mri_sessions(root)
     pet_by_subject = _scans_by_subject(index_pet_sessions(root))
@@ -300,8 +304,8 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
     needs_demographics = any(f in features for f in ('MF', 'EDUC', 'APOE4')) or \
         ('Age' in features and _table_exists(demo_path))   # age falls back to the CDR sheet
     demographics = _load_demographics(demo_path, features) if needs_demographics else None
-    freesurfer = _load_freesurfer(root / cfg.OASIS3_FREESURFER_FILE, features) \
-        if any(f in features for f in FREESURFER_FEATURES) else None
+    freesurfer = _load_freesurfer(root / cfg.OASIS3_FREESURFER_FILE, features + roi) \
+        if any(f in features + roi for f in FREESURFER_FEATURES) else None
 
     by_subject: Dict[str, List[tuple]] = {}
     for sid, path in scans.items():
@@ -330,7 +334,8 @@ def load_sequences(spec: DatasetSpec) -> Sequences:
             ct_id, ct_path = _nearest_scan(day, ct_by_subject.get(subject, []), cfg.MAX_CDR_GAP_DAYS)
             visits.append(make_visit(subject, sid, len(visits) + 1, path,
                                      [values[f] for f in features], label,
-                                     pet_id=pet_id, pet_path=pet_path, ct_id=ct_id, ct_path=ct_path))
+                                     pet_id=pet_id, pet_path=pet_path, ct_id=ct_id, ct_path=ct_path,
+                                     mri_roi_raw=[values[f] for f in roi]))
         if visits:
             sequences.append(visits[-spec.max_visits:])
 

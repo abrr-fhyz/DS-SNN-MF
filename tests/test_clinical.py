@@ -29,6 +29,17 @@ def test_ensemble_fits_tiny_table(monkeypatch):
     assert bba.shape == (4, 8) and torch.allclose(bba.sum(dim=1), torch.ones(4), atol=1e-5)
 
 
+def test_every_member_is_class_balanced():
+    """With uninformative inputs and skewed classes, no member may simply favour the common class."""
+    rng = np.random.default_rng(0)
+    X, y = rng.normal(size=(300, 4)), np.repeat([0, 1, 2], [200, 70, 30])
+    X_new = rng.normal(size=(300, 4))
+    for name in cfg.CLINICAL_ENSEMBLE_MEMBERS:
+        p = ClinicalEnsemble(n_features=4, members=(name,)).fit(X, y).predict_proba(X_new)
+        assert np.allclose(p.sum(axis=1), 1.0, atol=1e-5), name
+        assert p[:, 0].mean() < 0.5, (name, p.mean(axis=0))
+
+
 def test_dssnnmf_mlp_and_ensemble_forward(monkeypatch):
     monkeypatch.setattr(cfg, 'ABLATION', 'clinical')
     monkeypatch.setattr(cfg, 'CLINICAL_MODEL', 'mlp')

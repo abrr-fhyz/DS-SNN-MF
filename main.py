@@ -60,6 +60,7 @@ def main() -> None:
              f"train_visits={spec.train_visits} | views={list(cfg.MRI_VIEWS)} | "
              f"mri_encoder={cfg.MRI_ENCODER} | "
              f"clinical={list(spec.clinical_cols)} model={cfg.CLINICAL_MODEL} | "
+             f"mri_volumes={list(spec.mri_roi_cols)} | "
              f"kappa={cfg.CONFLICT_KAPPA} rule={cfg.CONFLICT_RULE} | clin_lr={cfg.CLINICAL_LR} "
              f"mri_lr={cfg.LEARNING_RATE} | blend_max={cfg.DECISION_BLEND_MAX}")
     run_experiment(torch.device(cfg.DEVICE))

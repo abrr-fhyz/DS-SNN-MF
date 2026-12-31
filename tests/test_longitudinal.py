@@ -38,7 +38,7 @@ class _ToyFusion(nn.Module):
         self.pure_decision = False
         self.lin = nn.Linear(n_features, n_classes)
 
-    def forward(self, mri=None, clinical=None, pet=None, ct=None, has_pet=None, has_ct=None):
+    def forward(self, mri=None, clinical=None, pet=None, ct=None, has_pet=None, has_ct=None, mri_roi=None, **_):
         logits = self.lin(clinical)
         evidence = torch.nn.functional.softplus(logits) + 0.1
         s = evidence.sum(dim=1, keepdim=True) + n_classes_theta
@@ -170,3 +170,35 @@ def test_predict_dispatches_sequence_batches(monkeypatch):
     preds_last = trainer.predict(last_loader)
     assert preds_last.probs.shape == preds_seq.probs.shape
     assert not np.allclose(preds_seq.probs, preds_last.probs)
+
+
+def test_forward_sequence_matches_visit_by_visit():
+    """Subjects with 1, 3 and 2 visits: one batched pass equals stepping through each subject alone,
+    and padding never reaches the model."""
+    model, device, rows_seen = _ToyFusion(), torch.device('cpu'), []
+    model.register_forward_pre_hook(lambda m, a, kw: rows_seen.append(len(kw['clinical'])), with_kwargs=True)
+    counts, x = [1, 3, 2], torch.randn(3, 3, 3)          # step, subject, feature
+    steps = []
+    for t in range(3):
+        step = _visit_batch(x[t])
+        step['has_visit'] = [t < n for n in counts]
+        steps.append(step)
+    out = forward_sequence(model, steps, device)
+    assert rows_seen == [6]
+    for b, n in enumerate(counts):
+        acc = TemporalAccumulator(1, device)
+        for t in range(n):
+            single = model(clinical=x[t, b:b + 1])
+            acc.accumulate(single['m_fused'])
+        assert torch.allclose(out['m_fused'][b:b + 1], acc.m_acc, atol=1e-6)
+        assert torch.allclose(out['aux_logits'][b:b + 1], single['aux_logits'], atol=1e-6)
+
+
+def test_score_visits_last_uses_the_final_visit_in_evaluation_only(monkeypatch):
+    monkeypatch.setattr(cfg, 'SCORE_VISITS', 'last')
+    model, device, counts, x = _ToyFusion(), torch.device('cpu'), [1, 3, 2], torch.randn(3, 3, 3)
+    steps = [{**_visit_batch(x[t]), 'has_visit': [t < n for n in counts]} for t in range(3)]
+    trained = forward_sequence(model.train(), steps, device)['m_fused']
+    scored = forward_sequence(model.eval(), steps, device)['m_fused']
+    final = model(clinical=torch.stack([x[n - 1, b] for b, n in enumerate(counts)]))['m_fused']
+    assert torch.allclose(scored, final, atol=1e-6) and not torch.allclose(trained, final, atol=1e-3)

@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader
 
 from config import cfg
 from MODULE.ClinicalEnsemble import ensemble_ckpt_path
+from MODULE.DataModule import MODEL_KEYS
 from MODULE.DSModule import TemporalAccumulator, pignistic_probability
 from MODULE.FusionModule import DSSNMMF
 from MODULE.LongitudinalModule import forward_sequence
@@ -21,7 +22,7 @@ from MODULE.MetricsModule import Predictions, compute_metrics, macro_f1
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s | %(message)s')
 log = logging.getLogger("DS-SNN")
-_LOSS_TERMS = ('ce', 'aux', 'ds', 'conflict', 'ign')
+_LOSS_TERMS = ('ce', 'aux', 'ds', 'conflict', 'ign', 'region')
 
 
 def _trainable(params) -> list:
@@ -30,14 +31,17 @@ def _trainable(params) -> list:
 
 def build_param_groups(model: DSSNMMF) -> List[dict]:
     """Clinical branch + aux head train at CLINICAL_LR, imaging encoders at LEARNING_RATE.
-    Imaging without a jointly-trained clinical branch uses one group at STANDALONE_IMAGING_LR.
+    Imaging without a jointly-trained clinical branch: STANDALONE_IMAGING_LR, class head IMAGING_HEAD_LR.
     Empty groups are dropped (frozen clinical ensemble has no neural parameters)."""
     imaging = model.use_mri or model.use_pet or model.use_ct
     all_params = _trainable(model.parameters())
     if not all_params:
         return []
     if imaging and (not model.use_clinical or getattr(model, 'uses_ensemble', False)):
-        return [{'params': all_params, 'lr': cfg.STANDALONE_IMAGING_LR}]
+        heads = _trainable(model.heads.parameters())
+        ids = {id(p) for p in heads}
+        return [{'params': [p for p in all_params if id(p) not in ids], 'lr': cfg.STANDALONE_IMAGING_LR},
+                {'params': heads, 'lr': cfg.IMAGING_HEAD_LR}]
     if not imaging:
         return [{'params': all_params, 'lr': cfg.CLINICAL_LR}]
     hot_mods = [getattr(model, name, None) for name in ('clinical_encoder', 'ds_clinical', 'aux_head')]
@@ -53,8 +57,7 @@ def build_param_groups(model: DSSNMMF) -> List[dict]:
 
 
 def _model_kwargs(batch: dict, device: torch.device) -> dict:
-    keys = ('mri', 'pet', 'ct', 'clinical', 'has_pet', 'has_ct')
-    return {k: batch[k].to(device) for k in keys if k in batch}
+    return {k: batch[k].to(device) for k in MODEL_KEYS if k in batch}
 
 
 def _imaging_encoder_modules(model: DSSNMMF) -> List:
@@ -103,7 +106,7 @@ class Trainer:
         self.best_val_f1 = self.best_val_acc = 0.0
         self.best_score = -1.0
         self.eval_model = self.model
-        log.info(f"  AdamW LRs: {[round(g['lr'], 6) for g in groups]}" if groups else "  No neural parameters (frozen clinical ensemble).")
+        log.info(f"  AdamW LRs: {[round(g['lr'], 6) for g in groups]}" if groups else "  Nothing to train (frozen sources).")
 
     def _save_checkpoint(self, path: str) -> None:
         torch.save(self.model.state_dict(), path)
@@ -131,6 +134,7 @@ class Trainer:
         total, n, steps = 0.0, 0, 0
         terms = dict.fromkeys(_LOSS_TERMS, 0.0)
         preds, labels_all = [], []
+        fired: Dict[str, List[float]] = {}
         for step, batch in enumerate(loader):
             labels = batch['label'].to(self.device)
             if 'visits' in batch:
@@ -138,7 +142,11 @@ class Trainer:
             else:
                 out = self.model(**_model_kwargs(batch, self.device))
             losses = self.loss_fn(out, labels)
-            (losses['total'] / accum).backward()
+            rates = self.model.firing_rates()
+            penalty = sum(cfg.SPIKE_PENALTY.get(s, 0.0) * r for s, r in rates.items())
+            ((losses['total'] + penalty) / accum).backward()
+            for s, r in rates.items():
+                fired.setdefault(s, []).append(r.item())
             if (step + 1) % accum == 0:
                 self._optimizer_step()
 
@@ -153,7 +161,8 @@ class Trainer:
         if steps % accum != 0:
             self._optimizer_step()
         self.scheduler.step()
-        log.info("  Loss | " + "  ".join(f"{k.upper()}: {v / n:.4f}" for k, v in terms.items()))
+        log.info("  Loss | " + "  ".join(f"{k.upper()}: {v / n:.4f}" for k, v in terms.items())
+                 + "".join(f"  {s.upper()} firing rate: {np.mean(r):.1%}" for s, r in fired.items()))
         labels_np, preds_np = np.array(labels_all), np.array(preds)
         return {'loss': total / n, 'acc': float((labels_np == preds_np).mean()),
                 'f1': macro_f1(labels_np, preds_np)}
@@ -164,14 +173,19 @@ class Trainer:
         self.model.eval()
         keys = ('labels', 'probs', 'uncertainty', 'K', 'gate', 'blend', 'conflict_flag')
         cols: Dict[str, list] = {k: [] for k in keys}
+        fired: Dict[str, List[float]] = {}
         for batch in loader:
             if 'visits' in batch:
                 out = forward_sequence(self.model, batch['visits'], self.device)
             else:
                 out = self.model(**_model_kwargs(batch, self.device))
+            if hasattr(self.model, 'firing_rates'):
+                for s, r in self.model.firing_rates().items():
+                    fired.setdefault(s, []).append(r.item())
             for key, value in zip(keys, (batch['label'], out['decision'], out['uncertainty'], out['K'],
                                          out['conflict_gate'], out['decision_blend'], out['conflict_flag'])):
                 cols[key].append(value.detach().cpu().numpy())
+        self.firing_rates = {s: float(np.mean(r)) for s, r in fired.items()}     # of this loader
         return Predictions(**{k: np.concatenate(v) for k, v in cols.items()})
 
     def evaluate(self, loader: DataLoader, verbose: bool = False) -> Dict:
@@ -212,9 +226,11 @@ class Trainer:
         return None
 
     def fit(self, train_loader: DataLoader, val_loader: DataLoader, save_path: str = "ds_snn_mf_best.pt",
-            verbose_every: int = 5) -> List[Dict]:
+            verbose_every: int = 5, keep_last: bool = False) -> List[Dict]:
+        """Train and save. ``keep_last`` trains for the full length and keeps the final weights;
+        validation is then only logged, never used to choose anything."""
         if not self.trainable:
-            log.info("No neural parameters — evaluating the frozen clinical ensemble and writing a checkpoint.")
+            log.info("Nothing left to train (sources are frozen) — evaluating and writing a checkpoint.")
             val = self.evaluate(val_loader, verbose=True)
             self.best_score = self._score(val['macro_f1'], val)
             self.best_val_f1, self.best_val_acc = val['macro_f1'], val['acc']
@@ -234,8 +250,8 @@ class Trainer:
             if encoders_frozen:
                 log.info(f"  Frozen imaging encoders for first {freeze_epochs} epoch(s) "
                          f"({n:,} params); DS heads remain trainable.")
-        log.info(f"Training on {self.device} | {cfg.NUM_EPOCHS} epochs (checkpoint warmup={warmup}, "
-                 f"min_epochs={cfg.MIN_EPOCHS}, patience={cfg.PATIENCE})")
+        log.info(f"Training on {self.device} | {cfg.NUM_EPOCHS} epochs " + ("(fixed length, last weights kept)" if keep_last else
+                 f"(checkpoint warmup={warmup}, min_epochs={cfg.MIN_EPOCHS}, patience={cfg.PATIENCE})"))
 
         for epoch in range(1, cfg.NUM_EPOCHS + 1):
             if encoders_frozen and epoch == freeze_epochs + 1:
@@ -247,11 +263,13 @@ class Trainer:
             verbose = epoch == 1 or epoch % verbose_every == 0 or epoch == cfg.NUM_EPOCHS
             val = self.evaluate(val_loader, verbose=verbose)
             score = self._score(train['f1'], val)
-            if val['macro_f1'] > fallback_f1:
+            if not keep_last and val['macro_f1'] > fallback_f1:
                 fallback_f1, fallback_acc, fallback_score = val['macro_f1'], val['acc'], score
                 fallback_state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
 
-            if epoch >= warmup:
+            if keep_last:
+                self.best_score, self.best_val_f1, self.best_val_acc = score, val['macro_f1'], val['acc']
+            elif epoch >= warmup:
                 reason = self._reject_reason(train['f1'], val)
                 if reason is None and score > self.best_score + 1e-4:
                     self.best_score, self.best_val_f1, self.best_val_acc = score, val['macro_f1'], val['acc']
@@ -274,11 +292,13 @@ class Trainer:
                      f"gate {val['mean_gate']:.2f}, blend {val['mean_decision_blend']:.2f}) | "
                      f"t={time.time() - t0:.1f}s")
 
-            if epoch >= cfg.MIN_EPOCHS and stale >= cfg.PATIENCE:
+            if not keep_last and epoch >= cfg.MIN_EPOCHS and stale >= cfg.PATIENCE:
                 log.info(f"Early stopping (best score={self.best_score:.4f}, macro_f1={self.best_val_f1:.4f}).")
                 break
 
-        if self.best_score < 0:  # no epoch passed the checkpoint rules
+        if keep_last:
+            self._save_checkpoint(save_path)
+        elif self.best_score < 0:  # no epoch passed the checkpoint rules
             if fallback_state is not None:
                 self.model.load_state_dict(fallback_state)
                 self.best_score, self.best_val_f1, self.best_val_acc = fallback_score, fallback_f1, fallback_acc

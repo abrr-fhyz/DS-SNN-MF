@@ -19,8 +19,10 @@ from MODULE.MetricsModule import balanced_accuracy, confusion_matrix, per_class_
 
 
 def _matrix(sequences: Sequences, indices: np.ndarray, last_only: bool):
-    """Raw clinical rows: the final visit per subject, or every visit flattened."""
-    rows = [(v['clinical_raw'], v['label']) for i in indices
+    """Raw clinical + FreeSurfer rows: the final visit per subject, or every visit flattened.
+    Clinical-only runs leave the volumes out, so the baselines see the same inputs as the model."""
+    keys = ('clinical_raw',) if cfg.active_sources() == {'clinical'} else ('clinical_raw', 'mri_roi_raw')
+    rows = [(np.concatenate([v[k] for k in keys]), v['label']) for i in indices
             for v in ([sequences[i][-1]] if last_only else sequences[i])]
     return np.array([r for r, _ in rows], dtype=np.float64), np.array([y for _, y in rows], dtype=np.int64)
 
@@ -84,7 +86,7 @@ def main() -> None:
     sequences = load_dataset()
     y = subject_labels(sequences)
     print(f"Subjects: {len(sequences)} | final-label counts {cfg.CLASSES} = "
-          f"{[int((y == c).sum()) for c in range(cfg.NUM_CLASSES)]}\nFeatures: {list(cfg.CLINICAL_COLS)}")
+          f"{[int((y == c).sum()) for c in range(cfg.NUM_CLASSES)]}\nFeatures: {[*cfg.CLINICAL_COLS, *cfg.MRI_ROI_COLS]}")
     folds = make_stratified_folds(sequences, cfg.N_FOLDS, cfg.SPLIT_SEED, cfg.CV_VAL_FRAC)
     for mode, last_only in (('subject-final-visit', True), ('all-visits-flattened', False)):
         print(f"\n{'=' * 72}\nMODE: {mode}\n{'=' * 72}")

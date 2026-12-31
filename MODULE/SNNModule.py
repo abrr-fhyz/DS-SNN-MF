@@ -115,6 +115,7 @@ class SEWResBlock3D(nn.Module):
 
 class SNN3DEncoder(nn.Module):
     """Compact 3-D spiking encoder for one structural-MRI view.
+    Old design, kept for the benchmarks only; the pipeline uses ``SNN3DEncoderV2``.
       1. PLIF neurons
       2. Arctan surrogate
       3. Spiking stem
@@ -197,3 +198,95 @@ class SNN3DEncoder(nn.Module):
         f = (feats * w).sum(dim=0)
         f = self.feat_bn(f)
         return self.proj(self.dropout(f))
+
+# ──────────────────────────────────────────────────────────────
+# Repaired spiking encoder (MRI, PET and CT)
+# ──────────────────────────────────────────────────────────────
+
+class SpikeLayer(nn.Module):
+    """conv -> norm (-> + shortcut) -> PLIF, stepping its own membrane state."""
+
+    def __init__(self, in_ch: int, out_ch: int, stride: int, norm: str, spiking: bool = True):
+        super().__init__()
+        self.conv = nn.Conv3d(in_ch, out_ch, 3, stride=stride, padding=1, bias=False)
+        self.norm = nn.BatchNorm3d(out_ch) if norm == 'bn' else _group_norm(out_ch)
+        self.lif = PLIFNeuron(out_ch) if spiking else None
+        self.mem = None
+        self.rates = []            # differentiable firing rate of each step, for the sparsity penalty
+
+    def current(self, x: Tensor) -> Tensor:
+        return self.norm(self.conv(x))
+
+    def fire(self, current: Tensor) -> Tensor:
+        if self.lif is None:
+            return F.relu(current)
+        spike, self.mem = self.lif(current, self.mem)
+        self.rates.append(spike.mean())
+        return spike
+
+class SNN3DEncoderV2(nn.Module):
+    """Spiking encoder used by the pipeline: (B, in_ch, D, H, W) -> (B, out_dim).
+
+    Same width and depth as ``SNN3DEncoder``; ``EncoderBenchmarks/README.md`` has the evidence.
+
+    ``static_stem``  the input is the same at every step, so the stem's conv+norm runs only once.
+    ``readout``      'membrane': read the last layer's real-valued potential. 'spike': firing rate.
+    ``pool``         readout grid; 2 keeps coarse location, 1 is a global average.
+    ``norm``         'bn' keeps scan-to-scan amplitude but needs several scans per batch.
+                     'gn' works with any batch size.
+    ``shortcut``     'membrane': added before the neuron, so conv inputs stay binary. 'spike': SEW-ADD.
+    ``spiking``      False with T=1 gives the matching ReLU CNN (benchmarks only).
+    """
+
+    def __init__(self, in_ch: int = 1, channels: Tuple[int, ...] = cfg.ENCODER_CHANNELS, T: int = cfg.T_STEPS,
+                 out_dim: int = cfg.VIEW_FEAT_DIM, dropout: float = cfg.ENCODER_DROPOUT, static_stem: bool = True,
+                 readout: str = 'membrane', pool: int = 2, norm: str = 'bn', shortcut: str = 'membrane', spiking: bool = True):
+        super().__init__()
+        self.T, self.static_stem, self.readout, self.shortcut = T, static_stem, readout, shortcut
+        self.stem = SpikeLayer(in_ch, channels[0], 1, norm, spiking)
+        self.downs, self.conv1, self.conv2 = nn.ModuleList(), nn.ModuleList(), nn.ModuleList()
+        prev = channels[0]
+        for ch in channels:
+            self.downs.append(SpikeLayer(prev, ch, 2, norm, spiking))
+            self.conv1.append(SpikeLayer(ch, ch, 1, norm, spiking))
+            self.conv2.append(SpikeLayer(ch, ch, 1, norm, spiking))
+            prev = ch
+        self.pool = nn.AdaptiveAvgPool3d(pool)
+        n = prev * pool ** 3
+        self.feat_norm = nn.LayerNorm(n)
+        self.dropout = nn.Dropout(dropout)
+        self.proj = nn.Linear(n, out_dim)
+        for m in self.modules():
+            if isinstance(m, nn.Conv3d):
+                nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+
+    def spike_layers(self):
+        return [m for m in self.modules() if isinstance(m, SpikeLayer)]
+
+    def firing_rate(self) -> Tensor:
+        """Mean firing rate over spiking layers in the last forward pass."""
+        return torch.stack([torch.stack(m.rates).mean() for m in self.spike_layers() if m.rates]).mean()
+
+    def forward(self, x: Tensor) -> Tensor:
+        for layer in self.spike_layers():
+            layer.mem, layer.rates = None, []
+        stem = self.stem.current(x) if self.static_stem else None
+        total = 0.0
+        last = len(self.downs) - 1
+        for _ in range(self.T):
+            s = self.stem.fire(stem if self.static_stem else self.stem.current(x))
+            for i, (down, c1, c2) in enumerate(zip(self.downs, self.conv1, self.conv2)):
+                cur = down.current(s)
+                s = down.fire(cur)
+                res = c2.current(c1.fire(c1.current(s)))
+                if self.shortcut == 'membrane':
+                    res = res + cur
+                if i == last and self.readout == 'membrane':
+                    total = total + res                    # integrate the current, no spike
+                else:
+                    s = c2.fire(res) + (s if self.shortcut == 'spike' else 0.0)
+                    if i == last:
+                        total = total + s
+        for layer in self.spike_layers():
+            layer.mem = None
+        return self.proj(self.dropout(self.feat_norm(self.pool(total / self.T).flatten(1))))

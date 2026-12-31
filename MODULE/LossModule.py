@@ -1,6 +1,8 @@
 """Losses for the DS-SNN-MF model.
 
-L = L_focal(decision) + λ_aux·L_aux + λ_ds·L_DS + λ_k·L_K + λ_ign·L_ign
+L = L_focal(decision) + λ_aux·L_aux + λ_ds·L_DS + λ_k·L_K + λ_ign·L_ign + λ_region·L_region
+
+L_region (computed in ``FusionModule``) is the error of the encoder's regional measurements.
 
 The DS and ignorance terms warm up linearly so early, noisy BBAs do not dominate.
 """
@@ -90,7 +92,7 @@ class DSSNNLoss(nn.Module):
             mask = mask.reshape(-1).to(device=labels.device, dtype=torch.bool)
             if mask.shape[0] == labels.shape[0] and not bool(mask.any()):
                 zero = out['aux_logits'].sum() * 0.0
-                return {k: zero for k in ('total', 'ce', 'aux', 'ds', 'conflict', 'ign')}
+                return {k: zero for k in ('total', 'ce', 'aux', 'ds', 'conflict', 'ign', 'region')}
             if mask.shape[0] == labels.shape[0] and not bool(mask.all()):
                 labels = labels[mask]
                 out = {k: (v[mask] if torch.is_tensor(v) and v.shape[:1] == mask.shape else v)
@@ -98,15 +100,13 @@ class DSSNNLoss(nn.Module):
         m_fused = out['m_fused']
         w, gamma, smooth = self.class_weights, cfg.FOCAL_GAMMA, cfg.LABEL_SMOOTHING
         L_ce = focal_ce_from_probs(out['decision'], labels, w, gamma, smooth)
-        if 'imaging_betp' in out:      # frozen clinical ensemble: the aux term trains the imaging branches
-            L_aux = focal_ce_from_probs(out['imaging_betp'], labels, w, gamma, smooth)
-        else:
-            L_aux = focal_ce_from_logits(out['aux_logits'], labels, w, gamma, smooth)
+        L_aux = focal_ce_from_logits(out['aux_logits'], labels, w, gamma, smooth)
         L_ds = evidential_utility_loss(m_fused[:, SINGLETONS], labels)
         L_k = conflict_regularisation_loss(out['K'])
         L_ign = ignorance_anchoring_loss(m_fused[:, FULL_FRAME], labels)
 
+        L_region = out.get('region_loss', L_ce.new_zeros(()))
         warmup = min(1.0, (self.current_epoch + 1) / max(1, self.warmup_epochs))
         total = (L_ce + self.lambda_aux * L_aux + self.lambda_ds * warmup * L_ds
-                 + self.lambda_k * L_k + self.lambda_ign * warmup * L_ign)
-        return {'total': total, 'ce': L_ce, 'aux': L_aux, 'ds': L_ds, 'conflict': L_k, 'ign': L_ign}
+                 + self.lambda_k * L_k + self.lambda_ign * warmup * L_ign + cfg.REGION_LOSS * L_region)
+        return {'total': total, 'ce': L_ce, 'aux': L_aux, 'ds': L_ds, 'conflict': L_k, 'ign': L_ign, 'region': L_region}

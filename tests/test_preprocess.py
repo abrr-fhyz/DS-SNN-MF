@@ -19,6 +19,16 @@ def test_collapse_dynamic_means_last_third_of_frames():
     assert np.array_equal(pre.collapse_dynamic(out), out)
 
 
+def test_pet_frames_are_chosen_by_time_not_by_count(tmp_path):
+    raw = tmp_path / 'sub-OAS30001_ses-d0001_acq-AV45_pet.nii.gz'
+    assert pre.pet_frame_weights(raw, 4) is None                          # no frame table: fall back
+    rows = [(0, 40 * 60), (40 * 60, 15 * 60), (55 * 60, 15 * 60), (70 * 60, 5 * 60)]      # start, duration (s)
+    raw.with_name(raw.name.replace('.nii.gz', '.tsv')).write_text(
+        'Frame_Start\tFrame_mid_time\tFrame_duration\n' + ''.join(f'{s}\t0\t{d}\n' for s, d in rows))
+    assert pre.pet_frame_weights(raw, 4).tolist() == [0.0, 5.0, 15.0, 0.0]          # AV45: 50-70 minutes
+    assert pre.pet_frame_weights(raw, 5) is None
+
+
 def test_apply_hu_window_clips():
     arr = np.array([-20.0, 40.0, 200.0], dtype=np.float32)
     out = pre.apply_hu_window(arr, (0.0, 80.0))

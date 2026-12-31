@@ -22,12 +22,14 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
-from config import cfg
+from config import ABLATION_SOURCES, cfg
 from MODULE.DataModule import (CrossSectionalWrapper, Sequences, SubjectDataset, load_dataset, longitudinal_collate_fn,
                         make_holdout_split, make_stratified_folds, set_seed, split_sequences, subject_labels)
 from MODULE.FusionModule import DSSNMMF
+from MODULE.ClinicalEnsemble import ensemble_ckpt_path
 from MODULE.LongitudinalModule import subject_final_labels
 from MODULE.MetricsModule import Predictions, compute_metrics, macro_f1
+from MODULE.RegionModule import attach_regions
 from OtherModules.baselines import run_baselines
 from MODULE.TrainerModule import Trainer, evaluate_longitudinal
 
@@ -126,29 +128,72 @@ def run_split(data: Dict[str, Sequences], device: torch.device, ckpt_path: str) 
     # Also applies with the frozen clinical ensemble: imaging is then the only part being trained.
     imaging_only = any(cfg.uses(s) for s in ('mri', 'pet', 'ct')) and \
         (not cfg.uses('clinical') or cfg.clinical_is_ensemble())
-    saved_schedule = None
+    saved = {k: getattr(cfg, k) for k in ('ABLATION', 'FOCAL_GAMMA', 'USE_LOSS_CLASS_WEIGHTS', 'NUM_EPOCHS')}
     if imaging_only:
-        saved_schedule = (cfg.ENCODER_DROPOUT, cfg.FOCAL_GAMMA, cfg.USE_LOSS_CLASS_WEIGHTS)
-        cfg.ENCODER_DROPOUT = 0.10
-        cfg.FOCAL_GAMMA = 1.0
-        cfg.USE_LOSS_CLASS_WEIGHTS = False
-        log.info(f"  Imaging schedule: lr={cfg.STANDALONE_IMAGING_LR} dropout=0.10 "
-                 "focal_gamma=1.0 loss_class_weights=False")
+        cfg.FOCAL_GAMMA, cfg.USE_LOSS_CLASS_WEIGHTS = 1.0, False
+        log.info(f"  Imaging schedule: lr={cfg.STANDALONE_IMAGING_LR} dropout={cfg.ENCODER_DROPOUT} "
+                 f"focal_gamma=1.0 loss_class_weights=False | {cfg.IMAGING_STEPS} steps, last weights kept")
     try:
         return _run_split(data, device, ckpt_path)
     finally:
-        if saved_schedule is not None:
-            cfg.ENCODER_DROPOUT, cfg.FOCAL_GAMMA, cfg.USE_LOSS_CLASS_WEIGHTS = saved_schedule
+        for key, value in saved.items():
+            setattr(cfg, key, value)
+
+
+def _train_each_source(model: DSSNMMF, data: Dict[str, Sequences], device: torch.device, ckpt_path: str) -> Dict[str, dict]:
+    """Train every source alone, exactly as its single-source ablation does, and copy it into ``model``.
+    Returns each source's own test scores, so a source that stops working shows up in the report."""
+    ablation, epochs, seed, alone = cfg.ABLATION, cfg.NUM_EPOCHS, torch.initial_seed(), {}
+    for source in [s for s in ABLATION_SOURCES if cfg.uses(s)]:
+        log.info(f"\n  ── {source.upper()} on its own ──")
+        path = str(Path(ckpt_path).with_suffix('')) + f'.{source}.pt'
+        cfg.ABLATION = source
+        set_seed(seed)          # same start in every run, so MRI is the same model in 'mri' and in 'full'
+        try:
+            result, _ = _run_split({k: _drop_unscanned(v) for k, v in data.items()}, device, path)
+        finally:
+            cfg.ABLATION, cfg.NUM_EPOCHS = ablation, epochs
+        if source == 'clinical':
+            model.clinical_encoder.load(ensemble_ckpt_path(path))
+        else:
+            unexpected = model.load_state_dict(torch.load(path, map_location='cpu'), strict=False).unexpected_keys
+            assert not unexpected, unexpected
+        alone[source] = {k: result[f'test_{k}'] for k in ('acc', 'macro_f1', 'auroc')}
+    model.requires_grad_(False)
+    return alone
 
 
 def _run_split(data: Dict[str, Sequences], device: torch.device, ckpt_path: str) -> Tuple[dict, Predictions]:
+    """One split, with ``cfg.SOURCE_SETTINGS`` applied while a single source trains."""
+    sources = cfg.active_sources()
+    own = cfg.SOURCE_SETTINGS.get(next(iter(sources)), {}) if len(sources) == 1 else {}
+    saved = {key: getattr(cfg, key) for key in own}         # fails on a misspelt setting
+    try:
+        for key, value in own.items():
+            setattr(cfg, key, value)
+        if own:
+            log.info(f"  Settings of this source: {own}")
+        return _fit_and_test(data, device, ckpt_path)
+    finally:
+        for key, value in saved.items():
+            setattr(cfg, key, value)
+
+
+def _fit_and_test(data: Dict[str, Sequences], device: torch.device, ckpt_path: str) -> Tuple[dict, Predictions]:
     train_loader, val_loader, test_loader, long_loader, weights, counts = build_loaders(data)
     model = DSSNMMF()
-    if model.uses_ensemble:
-        X, y = _clinical_xy(data['train'], cfg.spec.train_visits)
+    imaging, alone = model.use_mri or model.use_pet or model.use_ct, {}
+    one_by_one = model.separate and imaging                 # else: clinical only, or the jointly trained MLP
+    if one_by_one and len(model.sources) > 1:
+        alone = _train_each_source(model, data, device, ckpt_path)
+        log.info(f"\n  ── Fusion of {sorted(model.sources)} (nothing left to train) ──")
+    elif one_by_one:
+        cfg.NUM_EPOCHS = min(cfg.NUM_EPOCHS, -(-cfg.IMAGING_STEPS // max(len(train_loader), 1)))
+    elif model.uses_ensemble:
+        X, y = _clinical_xy(data['train'], 'last' if cfg.spec.train_visits == 'last' else cfg.CLINICAL_FIT_VISITS)
         model.clinical_encoder.fit(X, y)
     trainer = Trainer(model.to(device), device=device, class_weights=weights)
-    trainer.fit(train_loader, val_loader, save_path=ckpt_path)
+    trainer.fit(train_loader, val_loader, save_path=ckpt_path, keep_last=one_by_one)
     trainer.load_checkpoint(ckpt_path)
 
     preds = trainer.predict(test_loader)
@@ -165,6 +210,10 @@ def _run_split(data: Dict[str, Sequences], device: torch.device, ckpt_path: str)
     result = {'train_counts': counts, 'val_acc': trainer.best_val_acc, 'val_macro_f1': trainer.best_val_f1,
               'val_score': trainer.best_score, 'confusion': metrics['confusion'].tolist(), **longitudinal}
     result.update({f'test_{k}': v for k, v in metrics.items() if k != 'confusion'})
+    result['test_firing_rate'] = trainer.firing_rates
+    result['sources_alone'] = alone
+    if trainer.firing_rates:
+        log.info("  Test firing rate | " + "  ".join(f"{s.upper()} {r:.1%}" for s, r in trainer.firing_rates.items()))
     log.info(f"\n  Test | acc={result['test_acc']:.4f} macroF1={result['test_macro_f1']:.4f} "
              f"bal_acc={result['test_bal_acc']:.4f} auroc={result['test_auroc']:.3f} ece={result['test_ece']:.3f} "
              f"per_class_f1={[f'{f:.2f}' for f in result['test_per_class_f1']]} meanK={result['test_mean_K']:.3f} "
@@ -237,7 +286,9 @@ def log_summary(summary: dict, n_units: int, baselines: dict, pooled: Optional[d
     for name, s in summary['test_per_class_f1'].items():
         log.info(f"    {name:<6} {s['mean']:.4f} ± {s['std']:.4f}   {_fmt(s['values'])}")
 
-    log.info("-" * 76 + "\n  Baselines on identical folds (macro-F1 mean ± std; paired fold Δ = model − baseline)")
+    log.info("-" * 76 + "\n  Baselines on identical folds, inputs: "
+             + ("clinical only" if cfg.active_sources() == {'clinical'} else "clinical + FreeSurfer volumes")
+             + " (macro-F1 mean ± std; paired fold Δ = model − baseline)")
     model_f1 = np.array(summary['test_macro_f1']['values'])
     for name, folds in baselines.items():
         f1 = np.array([f['macro_f1'] for f in folds])
@@ -292,7 +343,7 @@ def _drop_unscanned(sequences: Sequences) -> Sequences:
 
 def run_experiment(device: torch.device, sequences: Optional[Sequences] = None,
                    run_dir: Optional[Path] = None) -> dict:
-    sequences = _drop_unscanned(sequences if sequences is not None else load_dataset())
+    sequences = attach_regions(_drop_unscanned(sequences if sequences is not None else load_dataset()))
     labels = subject_labels(sequences)
     log.info(f"Dataset {cfg.DATASET}: {len(sequences)} subjects | final-label counts {cfg.CLASSES} = "
              f"{[int((labels == c).sum()) for c in range(cfg.NUM_CLASSES)]}")
@@ -344,6 +395,11 @@ def run_experiment(device: torch.device, sequences: Optional[Sequences] = None,
         summary = summarise(results)
         pooled = bootstrap_comparison(labels, oof, 'model', cfg.BOOTSTRAP_ROUNDS, cfg.SEED) if cfg.USE_CV else None
         log_summary(summary, len(results), baseline_folds, pooled)
+        if results[0]['sources_alone']:
+            log.info("  Each source on its own, test (mean over folds; PET / CT: subjects with that scan only)")
+            for s in results[0]['sources_alone']:
+                log.info(f"    {s:<9} " + "  ".join(
+                    f"{m} {np.nanmean([r['sources_alone'][s][m] for r in results]):.4f}" for m in ('acc', 'macro_f1', 'auroc')))
         _dump(run_dir / 'summary.json', {'folds': results, 'summary': summary,
                                          'baselines': baseline_folds, 'pooled_oof': pooled})
         log.info(f"\nWrote checkpoints, metrics and predictions to {run_dir}/")

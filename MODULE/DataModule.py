@@ -1,7 +1,8 @@
 """Data layer for the OASIS-3 loader.
 
 A *sequence* is one subject's chronologically ordered list of *visits*; a visit is a dict with
-``subject_id, mri_id, visit_number, mri_path, clinical_raw, clinical, label`` and optional
+``subject_id, mri_id, visit_number, mri_path, clinical_raw, clinical, mri_roi_raw, mri_roi, label``
+(``mri_roi``: FreeSurfer volumes, part of the MRI source; ``pet_roi`` / ``ct_roi`` likewise, see ``RegionModule``) and optional
 ``pet_id, pet_path, ct_id, ct_path``. ``Oasis3Module`` only builds sequences. Splitting,
 clinical normalisation, volume tensor loading and torch datasets live here.
 """
@@ -21,6 +22,8 @@ from config import cfg
 
 Visit = Dict[str, object]
 Sequences = List[List[Visit]]
+# Batch entries passed to the model.
+MODEL_KEYS = ('mri', 'mri_roi', 'pet', 'pet_roi', 'ct', 'ct_roi', 'clinical', 'has_pet', 'has_ct', 'roi_seen')
 _TABLE_EXTS = ('.xlsx', '.xls', '.csv', '.tsv')
 
 
@@ -99,10 +102,13 @@ def pick_column(df: pd.DataFrame, aliases: List[str], what: str, required: bool 
 
 def make_visit(subject_id, mri_id: str, visit_number: int, mri_path: str,
                clinical_raw, label: int, pet_id=None, pet_path=None,
-               ct_id=None, ct_path=None) -> Visit:
+               ct_id=None, ct_path=None, mri_roi_raw=()) -> Visit:
     raw = np.asarray(clinical_raw, dtype=np.float32)
+    roi = np.asarray(mri_roi_raw, dtype=np.float32)
     return {'subject_id': subject_id, 'mri_id': mri_id, 'visit_number': int(visit_number),
             'mri_path': str(mri_path), 'clinical_raw': raw, 'clinical': raw, 'label': int(label),
+            'mri_roi_raw': roi, 'mri_roi': roi,
+            **{f'{s}_roi_raw': np.full(len(cfg.roi_cols(s)), np.nan, dtype=np.float32) for s in ('pet', 'ct')},
             'pet_id': pet_id, 'pet_path': str(pet_path) if pet_path else None,
             'ct_id': ct_id, 'ct_path': str(ct_path) if ct_path else None}
 
@@ -158,10 +164,14 @@ def make_holdout_split(sequences: Sequences, seed: int = cfg.SPLIT_SEED) -> Dict
 
 
 class ClinicalScaler:
-    """Z-score with NaN imputation; statistics come from the training subjects only."""
+    """Z-score with NaN imputation; statistics come from the training subjects only.
+    ``key`` is the visit field to scale: ``clinical``, ``mri_roi``, ``pet_roi`` or ``ct_roi``."""
+
+    def __init__(self, key: str = 'clinical'):
+        self.key = key
 
     def fit(self, sequences: Sequences) -> 'ClinicalScaler':
-        raw = np.stack([v['clinical_raw'] for seq in sequences for v in seq]).astype(np.float64)
+        raw = np.stack([v[f'{self.key}_raw'] for seq in sequences for v in seq]).astype(np.float64)
         valid = ~np.isnan(raw)
         count = np.maximum(valid.sum(axis=0), 1)
         self.mean = np.where(valid.any(axis=0), np.where(valid, raw, 0.0).sum(axis=0) / count, 0.0)
@@ -174,15 +184,18 @@ class ClinicalScaler:
         def scale(raw):
             filled = np.where(np.isnan(raw), self.mean, raw)
             return ((filled - self.mean) / self.std).astype(np.float32)
-        return [[{**v, 'clinical': scale(np.asarray(v['clinical_raw'], dtype=np.float64))} for v in seq]
+        return [[{**v, self.key: scale(np.asarray(v[f'{self.key}_raw'], dtype=np.float64))} for v in seq]
                 for seq in sequences]
 
 
 def split_sequences(sequences: Sequences, indices: Dict[str, np.ndarray]) -> Dict[str, Sequences]:
     """Materialise train/val/test sequences, normalised with train-only statistics."""
-    scaler = ClinicalScaler().fit([sequences[i] for i in indices['train']])
-    return {name: scaler.transform([sequences[i] for i in indices[name]])
-            for name in ('train', 'val', 'test')}
+    train = [sequences[i] for i in indices['train']]
+    parts = {name: [sequences[i] for i in indices[name]] for name in ('train', 'val', 'test')}
+    for key in ('clinical', 'mri_roi', 'pet_roi', 'ct_roi'):
+        scaler = ClinicalScaler(key).fit(train)
+        parts = {name: scaler.transform(part) for name, part in parts.items()}
+    return parts
 
 
 # ──────────────────────────────────────────────────────────────
@@ -226,7 +239,8 @@ def _visit_volume(visit: Visit, source: str, id_key: str, channels: int) -> Tupl
 
 
 def visit_tensors(visit: Visit, augment: bool = False) -> Dict[str, Tensor]:
-    """MRI / PET / CT volumes, presence flags, clinical vector (no label)."""
+    """MRI / PET / CT volumes, presence flags, regional measurements and clinical vectors (no label).
+    ``roi_seen`` marks which of the MRI / PET / CT measurements are real rather than imputed."""
     mri, _ = _visit_volume(visit, 'mri', 'mri_id', cfg.mri_in_channels())
     pet, has_pet = _visit_volume(visit, 'pet', 'pet_id', 1)
     ct, has_ct = _visit_volume(visit, 'ct', 'ct_id', 1)
@@ -239,6 +253,9 @@ def visit_tensors(visit: Visit, augment: bool = False) -> Dict[str, Tensor]:
             ct = augment_mri(ct)
     return {'mri': mri, 'pet': pet, 'ct': ct,
             'has_pet': torch.tensor(has_pet), 'has_ct': torch.tensor(has_ct),
+            **{f'{s}_roi': torch.nan_to_num(torch.tensor(np.asarray(visit.get(f'{s}_roi', visit[f'{s}_roi_raw'])),
+                                                         dtype=torch.float32)) for s in ('mri', 'pet', 'ct')},
+            'roi_seen': torch.tensor([bool(np.isfinite(visit[f'{s}_roi_raw']).all()) for s in ('mri', 'pet', 'ct')]),
             'clinical': torch.tensor(visit['clinical'], dtype=torch.float32)}
 
 
@@ -311,7 +328,7 @@ class SubjectDataset(Dataset):
 def longitudinal_collate_fn(batch: List[dict]) -> dict:
     """Pad each subject's visit list to the batch maximum; ``has_visit`` marks real visits."""
     labels = torch.stack([item['label'] for item in batch])
-    volume_keys = ('mri', 'pet', 'ct', 'clinical')
+    volume_keys = ('mri', 'pet', 'ct', 'mri_roi', 'pet_roi', 'ct_roi', 'roi_seen', 'clinical')
     steps = []
     for v in range(max(len(item['visits']) for item in batch)):
         stacked = {k: [] for k in volume_keys}

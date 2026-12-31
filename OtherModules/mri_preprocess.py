@@ -112,6 +112,21 @@ def collapse_dynamic(arr: np.ndarray, frac: Optional[float] = None) -> np.ndarra
     return arr[start:].mean(axis=0).astype(np.float32)
 
 
+def pet_frame_weights(raw: Path, n_frames: int) -> Optional[np.ndarray]:
+    """Minutes each frame spends inside the tracer's standard window (``cfg.PET_WINDOW_MIN``), read from
+    the ``.tsv`` beside the scan. None if there is no table or the scan does not cover the window."""
+    window = next((w for t, w in cfg.PET_WINDOW_MIN.items() if f'_{t}_' in str(raw) or f'acq-{t}' in str(raw)), None)
+    table = Path(str(raw).replace('.nii.gz', '').replace('.nii', '') + '.tsv')
+    if window is None or not table.exists():
+        return None
+    rows = np.genfromtxt(table, delimiter='\t', skip_header=1, ndmin=2)
+    if len(rows) != n_frames:
+        return None
+    start = rows[:, 0] / 60.0
+    inside = np.clip(np.minimum(start + rows[:, 2] / 60.0, window[1]) - np.maximum(start, window[0]), 0.0, None)
+    return inside if np.isfinite(inside).all() and inside.sum() > 0 else None
+
+
 def apply_hu_window(arr: np.ndarray, window: Optional[Tuple[float, float]] = None) -> np.ndarray:
     lo, hi = window or cfg.CT_HU_WINDOW
     return np.clip(arr, lo, hi).astype(np.float32)
@@ -303,8 +318,8 @@ def register_to_mni(brain_img, brain_mask, fixed_img, reference_img, mask_metric
     return warped, warped_mask
 
 
-def _ensure_3d(img):
-    """Collapse a 4D SimpleITK image to 3D; pass 3D through."""
+def _ensure_3d(img, raw: Optional[Path] = None):
+    """Collapse a 4D SimpleITK image to 3D; pass 3D through. ``raw`` is the PET file, for its frame times."""
     sitk = _sitk()
     dim = img.GetDimension()
     arr = sitk.GetArrayFromImage(img)
@@ -312,7 +327,8 @@ def _ensure_3d(img):
         return img
     if arr.ndim != 4:
         raise RuntimeError(f"expected 3D or 4D image, got array ndim={arr.ndim}")
-    collapsed = collapse_dynamic(arr)
+    weights = pet_frame_weights(raw, len(arr)) if raw else None
+    collapsed = collapse_dynamic(arr) if weights is None else np.average(arr[weights > 0], axis=0, weights=weights[weights > 0])
     out = sitk.GetImageFromArray(collapsed.astype(np.float32))
     out.SetSpacing(img.GetSpacing()[:3])
     out.SetOrigin(img.GetOrigin()[:3])
@@ -425,7 +441,7 @@ def finish_plain_session(job: dict) -> dict:
     sitk = _sitk()
     sid, out_dir, shape = job['session_id'], Path(job['out_dir']), tuple(job['target_shape'])
     try:
-        img = _ensure_3d(_read(job['raw']))
+        img = _ensure_3d(_read(job['raw']), Path(job['raw']) if job['kind'] == 'pet' else None)
         if job['kind'] == 'ct':
             windowed = sitk.GetImageFromArray(apply_hu_window(sitk.GetArrayFromImage(img)))
             windowed.CopyInformation(img)
@@ -453,7 +469,7 @@ def finish_plain_session(job: dict) -> dict:
             'raw': job['raw'], 'kind': job['kind'], 'shape': list(shape),
             'paired_mri': job.get('mri_id'), 'skull_strip': None,
             'hu_window': list(cfg.CT_HU_WINDOW) if job['kind'] == 'ct' else None,
-            'pet_late_frame_frac': cfg.PET_LATE_FRAME_FRAC if job['kind'] == 'pet' else None,
+            'pet_window_min': cfg.PET_WINDOW_MIN if job['kind'] == 'pet' else None,
             'registration': 'sitk_affine_mattes_mi_multires', 'template': TEMPLATE_SPEC,
             'fixed': job.get('fixed_path') or job['template_path'],
         }, indent=2))

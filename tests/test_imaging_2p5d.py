@@ -27,7 +27,7 @@ def test_pretrained_2p5d_forward_and_stem_stays_frozen(monkeypatch):
                for p in model.shared_encoder.finetune_parameters())
 
     mri = torch.rand(2, cfg.mri_in_channels(), *cfg.MRI_SHAPE)
-    out = model(mri=mri)
+    out = model(mri=mri, mri_roi=torch.zeros(len(mri), len(cfg.MRI_ROI_COLS)))
     assert out['m_fused'].shape == (2, 8)
     assert out['decision'].shape == (2, cfg.NUM_CLASSES)
     assert out['pred'].shape == (2,)
@@ -36,9 +36,10 @@ def test_pretrained_2p5d_forward_and_stem_stays_frozen(monkeypatch):
 def test_snn_mri_encoder_still_selectable(monkeypatch):
     monkeypatch.setattr(cfg, 'MRI_ENCODER', 'snn')
     monkeypatch.setattr(cfg, 'ABLATION', 'mri')
-    from MODULE.SNNModule import SNN3DEncoder
+    from MODULE.SNNModule import SNN3DEncoderV2
     model = DSSNMMF()
-    assert isinstance(model.shared_encoder, SNN3DEncoder)
+    assert isinstance(model.shared_encoder, SNN3DEncoderV2)
+    assert isinstance(model.shared_encoder.stem.norm, torch.nn.BatchNorm3d)
 
 
 def test_backbone_batchnorm_stays_frozen_in_training():

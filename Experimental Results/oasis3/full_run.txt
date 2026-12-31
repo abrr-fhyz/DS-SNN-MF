@@ -145,3 +145,49 @@ INFO |     model    0.4516  [0.389, 0.521]
 INFO |     logreg   0.4617  [0.398, 0.531]   Δ(model−logreg)=-0.0101 CI [-0.086, +0.063]  P(Δ≤0)=0.612
 INFO |     rf       0.4997  [0.424, 0.570]   Δ(model−rf)=-0.0480 CI [-0.109, +0.013]  P(Δ≤0)=0.931
 INFO | ============================================================================
+
+
+## FULL RUN 05
+INFO | Device: cuda | dataset=oasis3 | ablation=full sources=['clinical', 'ct', 'mri', 'pet'] | train_visits=all | views=['mtl'] | mri_encoder=snn | clinical=['Age', 'EDUC', 'MF', 'APOE4'] model=ensemble | mri_volumes=['eTIV', 'nWBV', 'Hippocampus', 'Amygdala', 'Entorhinal', 'InfLatVent'] | kappa=0.2 rule=pcr5 | clin_lr=0.0001 mri_lr=5e-05 | blend_max=0.4
+INFO | Dataset oasis3: 217 subjects | final-label counts ['CN', 'MCI', 'AD'] = [113, 72, 32]
+
+============================================================================
+SUBJECT-LEVEL CV SUMMARY — 5 fold(s)  (mean ± std)
+============================================================================
+INFO |   Test accuracy                0.5943 ± 0.1053   ['0.727', '0.500', '0.674', '0.581', '0.488']
+INFO |   Test macro-F1                0.5288 ± 0.1565   ['0.725', '0.386', '0.665', '0.470', '0.398']
+INFO |   Test balanced accuracy       0.5461 ± 0.1533   ['0.700', '0.412', '0.723', '0.482', '0.414']
+INFO |   Test macro AUROC             0.7801 ± 0.0789   ['0.882', '0.756', '0.842', '0.723', '0.697']
+INFO |   Test Brier                   0.4909 ± 0.0499   ['0.424', '0.518', '0.453', '0.517', '0.542']
+INFO |   Test ECE                     0.1849 ± 0.0113   ['0.175', '0.192', '0.198', '0.171', '0.188']
+INFO |   Selective acc (Pl−Bel)       0.6095 ± 0.0861   ['0.750', '0.583', '0.629', '0.543', '0.543']
+INFO |   Selective acc (max prob)     0.6721 ± 0.1091   ['0.806', '0.583', '0.771', '0.629', '0.571']
+INFO |   Test meanK                   0.3019 ± 0.0082   ['0.307', '0.296', '0.295', '0.298', '0.313']
+INFO |   Test high-conflict rate      0.9768 ± 0.0164   ['1.000', '0.977', '0.977', '0.953', '0.977']
+INFO |   Test mean soft-gate          0.8332 ± 0.0175   ['0.853', '0.825', '0.818', '0.818', '0.851']
+INFO |   Test mean decision blend     0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Longitudinal (last-visit)    0.5943 ± 0.1053   ['0.727', '0.500', '0.674', '0.581', '0.488']
+INFO |   Longitudinal (Dempster)      0.5943 ± 0.1053   ['0.727', '0.500', '0.674', '0.581', '0.488']
+INFO |   Val accuracy (selected)      0.5866 ± 0.0221   ['0.577', '0.615', '0.556', '0.593', '0.593']
+INFO |   Val macro-F1 (selected)      0.5162 ± 0.0501   ['0.502', '0.557', '0.435', '0.536', '0.551']
+INFO |   Per-class F1 (test):
+INFO |     CN     0.7614 ± 0.0462   ['0.780', '0.766', '0.723', '0.826', '0.711']
+INFO |     MCI    0.3929 ± 0.1982   ['0.667', '0.182', '0.522', '0.333', '0.261']
+INFO |     AD     0.4320 ± 0.2804   ['0.727', '0.211', '0.750', '0.250', '0.222']
+INFO | ----------------------------------------------------------------------------
+  Baselines on identical folds (macro-F1 mean ± std; paired fold Δ = model − baseline)
+INFO |     logreg   0.4581 ± 0.1308   Δ=+0.0706   model ≥ baseline in 4/5 folds
+INFO |     rf       0.5174 ± 0.1069   Δ=+0.0114   model ≥ baseline in 3/5 folds
+INFO | ----------------------------------------------------------------------------
+  Pooled out-of-fold macro-F1, bootstrap 95% CI over subjects
+INFO |     model    0.5276  [0.458, 0.598]
+INFO |     logreg   0.4617  [0.398, 0.531]   Δ(model−logreg)=+0.0660 CI [-0.007, +0.137]  P(Δ≤0)=0.044
+INFO |     rf       0.5258  [0.451, 0.600]   Δ(model−rf)=+0.0018 CI [-0.066, +0.068]  P(Δ≤0)=0.474
+INFO | ============================================================================
+INFO | Report test metrics only; validation numbers are for early stopping. Tune hyperparameters on validation, never on these test folds.
+INFO |   Each source on its own, test (mean over folds; PET / CT: subjects with that scan only)
+INFO |     mri       acc 0.5758  macro_f1 0.5194  auroc 0.7536
+INFO |     pet       acc 0.5864  macro_f1 0.4992  auroc 0.7606
+INFO |     ct        acc 0.4614  macro_f1 0.3958  auroc 0.6234
+INFO |     clinical  acc 0.4975  macro_f1 0.4203  auroc 0.6634
+INFO |

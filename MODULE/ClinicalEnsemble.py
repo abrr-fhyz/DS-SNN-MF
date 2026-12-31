@@ -1,7 +1,7 @@
 """Frozen tabular ensemble used as the clinical DS source.
 
-Members (equal soft votes): LightGBM, XGBoost, CatBoost, Random Forest, Extra Trees,
-RBF-SVM. Boosting libraries that are not installed are dropped with a warning.
+Members (equal soft votes) are chosen by ``cfg.CLINICAL_ENSEMBLE_MEMBERS``: LightGBM, XGBoost,
+CatBoost, Random Forest, Extra Trees, RBF-SVM. Boosting libraries that are not installed are dropped with a warning.
 """
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier, VotingClassifier
 from sklearn.svm import SVC
+from sklearn.utils.class_weight import compute_sample_weight
 from torch import Tensor
 
 from config import cfg
@@ -51,26 +53,57 @@ def _optional_import(module: str):
         return None
 
 
-def _estimators(seed: int, names: Sequence[str]) -> List[Tuple[str, object]]:
+class Balanced(ClassifierMixin, BaseEstimator):
+    """Class balance for members that lack it, so every vote treats CN, MCI and AD equally.
+
+    ``how='fit'`` weights the training rows (XGBoost has no multiclass ``class_weight``).
+    ``how='output'`` divides the probabilities by the class frequencies: ``SVC(probability=True)``
+    calibrates them on the raw frequencies, which undoes its own ``class_weight``.
+    """
+
+    def __init__(self, estimator, how: str = 'fit'):
+        self.estimator = estimator
+        self.how = how
+
+    def fit(self, X, y):
+        self.classes_, counts = np.unique(y, return_counts=True)
+        self.prior_ = counts / counts.sum()
+        weights = {'sample_weight': compute_sample_weight('balanced', y)} if self.how == 'fit' else {}
+        self.estimator_ = clone(self.estimator).fit(X, y, **weights)
+        return self
+
+    def predict_proba(self, X):
+        p = self.estimator_.predict_proba(X)
+        if self.how == 'output':
+            p = p / self.prior_
+            p = p / p.sum(axis=1, keepdims=True)
+        return p
+
+    def predict(self, X):
+        return self.classes_[self.predict_proba(X).argmax(axis=1)]
+
+
+def _estimators(seed: int, names: Sequence[str], forest: Optional[dict] = None) -> List[Tuple[str, object]]:
     wanted = [n.strip().lower() for n in names if n and n.strip()]
     unknown = [n for n in wanted if n not in _KNOWN_MEMBERS]
     if unknown:
         raise ValueError(f"Unknown clinical ensemble members {unknown}; choose from {_KNOWN_MEMBERS}")
     built: List[Tuple[str, object]] = []
     for name in wanted:
-        est = _make_estimator(name, seed)
+        est = _make_estimator(name, seed, forest or cfg.CLINICAL_FOREST)
         if est is None:
             log.warning(f"Clinical ensemble: skipping {name!r} (package not installed)")
             continue
+        if cfg.CLINICAL_BALANCE_MEMBERS and name in ('xgb', 'svm'):
+            est = Balanced(est, how='fit' if name == 'xgb' else 'output')
         built.append((name, est))
-    if len(built) < 2:
-        raise RuntimeError(
-            f"Clinical ensemble needs at least two members; built { [n for n, _ in built] }. "
-            "Install xgboost, lightgbm, catboost, or keep sklearn rf/extratrees/svm.")
+    if not built:
+        raise RuntimeError("Clinical ensemble has no members. "
+                           "Install xgboost, lightgbm, catboost, or keep sklearn rf/extratrees/svm.")
     return built
 
 
-def _make_estimator(name: str, seed: int):
+def _make_estimator(name: str, seed: int, forest: dict):
     if name == 'lgbm':
         lgbm = _optional_import('lightgbm')
         if lgbm is None:
@@ -97,11 +130,11 @@ def _make_estimator(name: str, seed: int):
             thread_count=1)
     if name == 'rf':
         return RandomForestClassifier(
-            n_estimators=200, max_depth=4, min_samples_leaf=2,
+            n_estimators=200, **forest,
             class_weight='balanced_subsample', random_state=seed, n_jobs=1)
     if name == 'extratrees':
         return ExtraTreesClassifier(
-            n_estimators=200, max_depth=4, min_samples_leaf=2,
+            n_estimators=200, **forest,
             class_weight='balanced_subsample', random_state=seed, n_jobs=1)
     if name == 'svm':
         return SVC(kernel='rbf', probability=True, class_weight='balanced', random_state=seed)
