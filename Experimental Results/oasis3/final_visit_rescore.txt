@@ -1,9 +1,0 @@
-Run 4 checkpoints re-scored: final visit only vs all visits accumulated (post-hoc, no retraining)
-Mean +/- std over the 5 folds. Runs: oasis3_full_20261226-072259, oasis3_clinical_20261226-102525, oasis3_mri_20261226-083050
-
-full     accumulated       acc 0.580+/-0.053  macroF1 0.449+/-0.062  bal 0.455+/-0.057  AUROC 0.749+/-0.049  F1_CN 0.758+/-0.042  F1_MCI 0.435+/-0.072  F1_AD 0.154+/-0.156
-full     final visit only  acc 0.599+/-0.053  macroF1 0.502+/-0.069  bal 0.503+/-0.060  AUROC 0.757+/-0.040  F1_CN 0.750+/-0.036  F1_MCI 0.486+/-0.081  F1_AD 0.270+/-0.190
-clinical accumulated       acc 0.585+/-0.054  macroF1 0.450+/-0.057  bal 0.458+/-0.053  AUROC 0.740+/-0.053  F1_CN 0.760+/-0.043  F1_MCI 0.435+/-0.087  F1_AD 0.154+/-0.156
-clinical final visit only  acc 0.599+/-0.053  macroF1 0.502+/-0.069  bal 0.503+/-0.060  AUROC 0.758+/-0.040  F1_CN 0.750+/-0.036  F1_MCI 0.483+/-0.083  F1_AD 0.272+/-0.188
-mri      accumulated       acc 0.530+/-0.031  macroF1 0.326+/-0.126  bal 0.396+/-0.078  AUROC 0.620+/-0.066  F1_CN 0.695+/-0.022  F1_MCI 0.090+/-0.202  F1_AD 0.192+/-0.198
-mri      final visit only  acc 0.484+/-0.056  macroF1 0.295+/-0.115  bal 0.374+/-0.104  AUROC 0.579+/-0.090  F1_CN 0.638+/-0.079  F1_MCI 0.075+/-0.168  F1_AD 0.171+/-0.239
