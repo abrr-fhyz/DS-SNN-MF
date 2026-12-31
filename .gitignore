@@ -1,5 +1,12 @@
 __pycache__/
+.pytest_cache/
 data/
+runs/
 cv_runs/
+cv_runs_lookback/
 test_runs/
 ds_snn_mf_best.pt
+.cookies*
+scripts/
+EncoderBenchmarks/results/*
+latex/*

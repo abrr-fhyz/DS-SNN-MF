@@ -1,132 +1,186 @@
+"""Single configuration object shared by every module.
+
+Import the shared instance (``from config import cfg``) and change values at
+runtime (e.g. ``cfg.DATASET = 'oasis3'``) before building datasets or models.
+Dataset-specific values live in ``DATASETS`` and are read through ``cfg.spec``.
+"""
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Dict, FrozenSet, Tuple
+
 import torch
 
+ABLATION_SOURCES = ('mri', 'pet', 'ct', 'clinical')
+
+@dataclass(frozen=True)
+class DatasetSpec:
+    name: str
+    root: Path
+    clinical_cols: Tuple[str, ...]
+    max_visits: int
+    train_visits: str
+    mri_roi_cols: Tuple[str, ...] = ()
 
 class Config:
-    """Configuration for the OASIS-2 DS-SNN model.
-
-    Scope: OASIS-2 only. Dempster-Shafer fusion of multi-view MRI (SNN) and
-    clinical tabular features. Tuned for a tiny subject-level dataset (~150).
-
-    Primary protocol: subject-level 5-fold CV, last-visit-only samples
-    (matches RF subject-final-visit), clinical LR hot / MRI LR cold.
-    """
+    """Hyperparameters and paths for the DS-SNN-MF pipeline."""
 
     # ── Task ──────────────────────────────────────────────────────────────
     CLASSES     = ['CN', 'MCI', 'AD']
     NUM_CLASSES = 3
     SEED        = 42
-    NUM_WORKERS = 1
+    NUM_WORKERS = 0
 
-    # ── Data (OASIS-2) ────────────────────────────────────────────────────
+    # ── Data ──────────────────────────────────────────────────────────────
+    DATASET    = 'oasis3'
     DATA_ROOT  = Path("data")
-    OASIS2_DIR = DATA_ROOT / "oasis2"
-    OASIS2_CSV = OASIS2_DIR / "oasis_longitudinal_demographics.xlsx"
-    MRI_SHAPE  = (96, 96, 96)
-    MAX_VISITS = 5
+    OASIS3_DIR = DATA_ROOT / "oasis3"
 
-    # CDR/MMSE excluded (label leakage). M/F is a legitimate demographic.
-    # nWBV/eTIV/ASF are imaging-derived biomarkers, not the diagnosis.
-    CLINICAL_COLS = ['Age', 'EDUC', 'SES', 'eTIV', 'nWBV', 'ASF', 'MF', 'MMSE']
+    # CDR/MMSE are excluded from inputs (they define the label). Sex is a demographic;
+    # eTIV/nWBV and the four ROI volumes (/ICV) are measured from the MRI by FreeSurfer.
+    DATASETS: Dict[str, dict] = {
+        'oasis3': dict(root=OASIS3_DIR, max_visits=8, train_visits='all',
+                       clinical_cols=('Age', 'EDUC', 'MF', 'APOE4'),
+                       mri_roi_cols=('eTIV', 'nWBV', 'Hippocampus', 'Amygdala', 'Entorhinal', 'InfLatVent')),
+    }
+    # Contrast runs only: extra clinical inputs that leak (or nearly leak) the label.
+    #   ()                -> primary protocol (default)
+    #   ('MMSE',)         -> + MMSE
+    #   ('CDR', 'MMSE')   -> full leak
+    LEAK_FEATURES: Tuple[str, ...] = ()
+    TRAIN_VISITS = 'all'       # None → dataset default; 'last' | 'all' (sequence accumulation)
 
-    TRAIN_FRAC = 0.70
-    VAL_FRAC   = 0.15
-    SPLIT_SEED = 42
+    OASIS3_CDR_FILE          = 'OASIS3_UDSb4_cdr.csv'
+    OASIS3_DEMOGRAPHICS_FILE = 'OASIS3_demographics.csv'
+    OASIS3_FREESURFER_FILE   = 'OASIS3_Freesurfer_output.csv'
+    OASIS3_T1_GLOB           = '*T1w.nii*'
+    OASIS3_PET_GLOB          = '*_pet.nii*'
+    OASIS3_CT_GLOB           = '*_CT.nii*'
+    OASIS3_PET_TRACERS       = ('AV45', 'PIB', 'FDG')
+    MAX_CDR_GAP_DAYS         = 365
+    PET_WINDOW_MIN           = {'AV45': (50.0, 70.0), 'PIB': (30.0, 60.0)}
+    PET_LATE_FRAME_FRAC      = 1.0 / 3.0   # fallback without frame times: mean of the last third of frames
+    CT_HU_WINDOW             = (0.0, 80.0)  # brain window on AC-CT
 
+
+    # NOTE -> THIS IS A STEP TAKEN ONLY FOR ONE PARTICULAR DEVICE DUE TO LACK OF PROPER DATA. REMOVE THESE IF EXECUTING ELSEWHERE
+    # ISSUE-> MRIs that failed the registration check (or are hippocampal slabs) and whose raw scans could not be downloaded again. The loader skips them; delete an id here once its scan has been replaced.
+    OASIS3_EXCLUDED_MRI = (
+        'OAS30038_MR_d1214', 'OAS30159_MR_d0110', 'OAS30194_MR_d6419', 'OAS30249_MR_d0091',
+        'OAS30283_MR_d0797', 'OAS30318_MR_d2975', 'OAS30318_MR_d5075', 'OAS30369_MR_d2819',
+        'OAS30452_MR_d0993', 'OAS30516_MR_d0225', 'OAS30541_MR_d2527', 'OAS30546_MR_d0530',
+        'OAS30564_MR_d0000', 'OAS30564_MR_d0432', 'OAS30564_MR_d1664', 'OAS30655_MR_d0092',
+        'OAS30660_MR_d0087', 'OAS30720_MR_d0069', 'OAS30720_MR_d0566', 'OAS30797_MR_d4575',
+        'OAS30863_MR_d0171', 'OAS30867_MR_d0161', 'OAS30867_MR_d0647', 'OAS30964_MR_d0397',
+        'OAS30990_MR_d1360', 'OAS31053_MR_d0057', 'OAS31092_MR_d0203', 'OAS31229_MR_d0025',
+        'OAS31306_MR_d0028', 'OAS31416_MR_d0025',
+    )
+
+    MRI_SHAPE          = (96, 96, 96)
+    PROCESSED_SUBDIR   = 'processed_v5'
+    MRI_PERCENTILE_CLIP = (1.0, 98.0)
+    MRI_USE_GM_CHANNEL = False
+
+    # ── Splits ────────────────────────────────────────────────────────────
+    SPLIT_SEED  = 42
     USE_CV      = True
     N_FOLDS     = 5
+    REPEATS     = 1
     CV_VAL_FRAC = 0.15
+    TRAIN_FRAC  = 0.70
+    VAL_FRAC    = 0.15
 
     # ── Ablation ──────────────────────────────────────────────────────────
-    # 'full'     — multi-view MRI + clinical (default performance run)
-    # 'clinical' — tabular only (fast RF-comparison diagnostic; minutes)
-    # 'mri'      — MRI views only
+    # 'full' (MRI + PET + CT + clinical) or 'clinical', 'mri+pet', etc
     ABLATION = 'full'
+    ABLATION_PURE_DECISION = True
+
+    # ── MRI / imaging encoders ────────────────────────────────────────────
+    # 'pretrained_2p5d', 'snn'
+    MRI_ENCODER = 'snn'
+    PRETRAINED_2P5D_SLICE_STRIDE = 2
+    PRETRAINED_2P5D_UNFREEZE_LAST = False   # frozen backbone: ~220 subjects cannot support fine-tuning it
 
     # ── Spiking neural network ────────────────────────────────────────────
-    # Capacity cut hard: two independent 4-stage SNNs were too big for OASIS-2.
-    # Shared encoder + 3 stages + smaller feat dim ≈ 4× fewer MRI params.
-    T_STEPS          = 8
+    T_STEPS          = 2
     LIF_TAU          = 2.0
     LIF_THRESHOLD    = 1.0
     SURROGATE_ALPHA  = 4.0
-    SNN_INPUT_CODING = 'direct'
-    ENCODER_CHANNELS = (16, 32, 64)   # was (16, 32, 64, 128)
-    ENCODER_DROPOUT  = 0.10
-    VIEW_FEAT_DIM    = 64             # was 128
-    SHARE_MRI_ENCODER = True          # one SNN for all views
-    SNN_BLOCKS_PER_STAGE = 1
+    SPIKE_PENALTY    = {'mri': 16.0, 'pet': 16.0, 'ct': 4.0}    # chosen on validation, EncoderBenchmarks/README.md
+    PET_CT_NORM      = 'gn'       # 'gn' | 'bn'; MRI always uses 'bn'
+    SNN_INPUT_CODING = 'direct'   # old SNN3DEncoder only
+    ENCODER_CHANNELS = (8, 16, 32)
+    ENCODER_DROPOUT  = 0.40
+    VIEW_FEAT_DIM    = 32
+    SHARE_MRI_ENCODER = True
+    SNN_BLOCKS_PER_STAGE = 1      # old SNN3DEncoder only
+    FREEZE_ENCODER_EPOCHS = 5
 
-    # ── MRI views / preprocessing ─────────────────────────────────────────
-    # INTERIM (no FSL / no overnight preprocess): whole-brain RAW only +
-    # brain-mask zeroing. Hippocampus/ventricle crops + GM/ROI channels need
-    # registered volumes from ``mri_preprocess.py`` (enable later).
+    # ── Separate training of each source ──────────────────────────────────
+    IMAGING_STEPS    = 600
+    REGION_LOSS      = 1.0
+    PET_ROI_COLS     = ('SUVR', 'PIB')
+    CT_ROI_COLS      = ('CSF', 'Ventricle')
+    REGION_NO_TARGET = ('eTIV', 'PIB')
+    # Settings that differ for one source while it trains, e.g. {'pet': {'IMAGING_STEPS': 1200}}.
+    # Found with EncoderBenchmarks/run_tune_pet_ct.py.
+    SOURCE_SETTINGS  = {'mri': {}, 'pet': {}, 'ct': {}}
+
+    # ── MRI views ─────────────────────────────────────────────────────────
     VIEW_SHAPE = (64, 64, 64)
     MRI_VIEWS  = {
-        'whole': (0.00, 1.00, 0.00, 1.00, 0.00, 1.00),
-        # Registered-only ROI boxes (kept for later; not used while disabled):
+        # 'whole':       (0.00, 1.00, 0.00, 1.00, 0.00, 1.00),
         # 'hippocampus': (0.28, 0.58, 0.32, 0.68, 0.22, 0.78),
         # 'ventricles':  (0.38, 0.72, 0.38, 0.68, 0.38, 0.62),
+        'mtl': (0.22, 0.56, 0.28, 0.74, 0.18, 0.82),
+        # 'amygdala':    (0.30, 0.55, 0.45, 0.70, 0.25, 0.75),
     }
-    MRI_CENTER_CROP_FRAC = 0.08
-    MRI_PERCENTILE_CLIP  = (1.0, 99.0)
-
-    # Offline registered pipeline — off until you run mri_preprocess.py on WSL.
-    MRI_USE_PROCESSED = False
-    MRI_REQUIRE_PROCESSED = False
-    MRI_PROCESSED_DIR = OASIS2_DIR / 'processed_v5'
-    MRI_TEMPLATE_PATH = OASIS2_DIR / 'templates' / 'MNI152_T1_1mm_brain.nii.gz'
-    MRI_USE_GM_CHANNEL = False
-    MRI_USE_ROI_PRIOR_CHANNELS = False
-
-    MRI_CACHE_DIR = 'data/oasis2/cache_v5'  # v5 = brain-mask zeroed RAW tensors
-    MRI_ZERO_BACKGROUND = True             # cheap win: drop air/skull from encoder
-
-    @staticmethod
-    def mri_in_channels() -> int:
-        """Number of MRI channels fed to the SNN (T1 [+ GM] [+ ROI priors])."""
-        n = 1
-        if Config.MRI_USE_GM_CHANNEL:
-            n += 1
-        if Config.MRI_USE_ROI_PRIOR_CHANNELS:
-            n += 2
-        return n
 
     # ── Clinical branch ───────────────────────────────────────────────────
-    # RF baseline (~0.52 macro-F1) shows tabular is the strong signal — give
-    # it enough capacity and fuse it first in DS combination.
     USE_CLINICAL      = True
     CLINICAL_FEAT_DIM = 64
-    CLINICAL_FIRST    = True          # clinical BBA is the initial mass
-    CLINICAL_LR       = 1e-4          # match stronger full-run recipe
+    CLINICAL_LR       = 1e-4
+    CLINICAL_MODEL    = 'ensemble'   # 'mlp' | 'ensemble'
+    # Others: lgbm, xgb, catboost, svm.
+    CLINICAL_ENSEMBLE_MEMBERS = ('rf', 'extratrees')
+    CLINICAL_FOREST = {'max_depth': 4, 'min_samples_leaf': 2, 'max_features': 'sqrt'}
+    CLINICAL_ENSEMBLE_COMBINE = 'soft_vote'
+    CLINICAL_BALANCE_MEMBERS = True  
+    CLINICAL_FIT_VISITS = 'all'      
+    SCORE_VISITS        = 'all'      
 
     # ── Dempster-Shafer ───────────────────────────────────────────────────
     EVIDENCE_CAP   = 18.0
-    # Unaligned RAW MRI is weak: keep BBAs near-vacuous so full ≈ clinical
-    # until registered multi-view preprocess is available.
-    MRI_EVIDENCE_CAP   = 2.5
-    MRI_EVIDENCE_SCALE = 0.12
-    # Soft Dempster↔Yager gate — restore operating band from better full run.
-    CONFLICT_KAPPA = 0.12
+    # MRI_* and DECISION_BLEND* below only matter for the jointly trained CLINICAL_MODEL='mlp'.
+    MRI_EVIDENCE_CAP = 9.0
+    MRI_EVIDENCE_CAP_STANDALONE = 18.0
+    CLINICAL_EVIDENCE_CAP_STANDALONE = 18.0
+    MRI_EVIDENCE_SCALE = 0.5
+
+    # Soft gate uses CONFLICT_RULE when K > kappa. One of:
+    #   'yager', 'ordinal', 'pcr5'
+    CONFLICT_RULE  = 'pcr5'
+    CONFLICT_KAPPA = 0.20
     CONFLICT_REPORT_KAPPA = 0.20
-
-    # Aux head: clinical features only when clinical is active.
+    CONFLICT_GAMMA = 20.0
     AUX_CLINICAL_ONLY = True
+    DECISION_BLEND = 0.15
+    DECISION_BLEND_MAX = 0.40
+    DECISION_BLEND_KAPPA = 0.20
+    DECISION_BLEND_SHARPNESS = 20.0
+    
+    BRANCH_RELIABILITY = {'mri': 0.80, 'pet': 0.90, 'ct': 0.30, 'clinical': 0.70} # Weigh higher (0<x<1) for more influence
 
-    # Prefer clinical aux in the hard decision while MRI still trains via DS.
-    # (Best full log used 0.7; 0.5 over-weighted noisy BetP.)
-    DECISION_BLEND = 0.75
-
-    # ── Loss weights ──────────────────────────────────────────────────────
-    # Sampler already balances class exposure ≈ 1/3. Do NOT also put full
-    # inv-freq weights in the loss — that double-counts and collapses to MCI.
-    LAMBDA_AUX      = 1.5
-    LAMBDA_DS       = 0.15
-    LAMBDA_K        = 0.02
-    LAMBDA_IGN      = 0.10
-    LABEL_SMOOTHING = 0.02
-    FOCAL_GAMMA     = 1.0
-    MCI_LOSS_BOOST  = 1.0
+    # ── Loss ──────────────────────────────────────────────────────────────
+    LAMBDA_AUX      = 0.8
+    LAMBDA_AUX_STANDALONE = 0.8
+    LAMBDA_DS       = 0.05
+    LAMBDA_K        = 0.30
+    LAMBDA_IGN      = 0.05
+    LAMBDA_IGN_STANDALONE = 0.0
+    LABEL_SMOOTHING = 0.05
+    FOCAL_GAMMA     = 2.0
+    MCI_LOSS_BOOST  = 1.25
+    USE_LOSS_CLASS_WEIGHTS = True
 
     IGNORANCE_TARGET_CN  = 0.10
     IGNORANCE_TARGET_MCI = 0.15
@@ -134,29 +188,100 @@ class Config:
 
     # ── Training ──────────────────────────────────────────────────────────
     BATCH_SIZE       = 4
-    GRAD_ACCUM_STEPS = 4
-    NUM_EPOCHS       = 45
-    LEARNING_RATE    = 5e-4           # cold MRI / SNN LR (see CLINICAL_LR)
-    WEIGHT_DECAY     = 1e-4
+    GRAD_ACCUM_STEPS = 1
+    NUM_EPOCHS       = 40
+    LEARNING_RATE    = 5e-5          # MRI / SNN LR when clinical is also trained
+    STANDALONE_IMAGING_LR = 1e-3     # imaging without a jointly-trained clinical branch (benchmark LR)
+    IMAGING_HEAD_LR  = 3e-3          # class head of an imaging source (best of 1e-3 to 3e-2 on validation)
+    WEIGHT_DECAY     = 1e-3
     MIN_LR           = 1e-6
-    # Tiny val (~18 subjects): ep1 can look great by chance. Do not checkpoint
-    # or start the patience clock until CHECKPOINT_WARMUP, and never early-stop
-    # before MIN_EPOCHS.
-    CHECKPOINT_WARMUP = 10
-    MIN_EPOCHS        = 30
-    PATIENCE          = 10
-    # Conservative selection (fix 5): reject lucky val peaks that don't
-    # agree with train, and never save a ckpt that misses a class on val.
+
+    CHECKPOINT_WARMUP = 3
+    MIN_EPOCHS        = 8
+    PATIENCE          = 6
     CKPT_REQUIRE_ALL_CLASSES = True
-    CKPT_MAX_VAL_TRAIN_GAP   = 0.15   # reject if val_f1 - train_f1 > this
-    CKPT_TRAIN_F1_WEIGHT     = 0.25   # score mixes in train macro-F1
+    CKPT_MAX_OVERFIT_GAP     = 0.35   # reject checkpoints with train_f1 − val_f1 above this
+    CKPT_TRAIN_F1_WEIGHT     = 0.0
 
-    USE_LOSS_CLASS_WEIGHTS = False
+    # ── Evaluation / output ───────────────────────────────────────────────
+    BOOTSTRAP_ROUNDS = 1000
+    SELECTIVE_COVERAGE = 0.80
+    OUT_DIR = Path("runs")
 
-    # ── Device ────────────────────────────────────────────────────────────
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    try:
-        import nibabel  # noqa: F401
-        NIBABEL_AVAILABLE = True
-    except ImportError:
-        NIBABEL_AVAILABLE = False
+
+    # ── Derived values ────────────────────────────────────────────────────
+    @property
+    def spec(self) -> DatasetSpec:
+        if self.DATASET not in self.DATASETS:
+            raise KeyError(f"Unknown dataset {self.DATASET!r}; choose from {list(self.DATASETS)}")
+        values = dict(self.DATASETS[self.DATASET])
+        if self.TRAIN_VISITS:
+            values['train_visits'] = self.TRAIN_VISITS
+        if values['train_visits'] not in ('last', 'all'):
+            raise ValueError(f"train_visits must be 'last' or 'all', got {values['train_visits']!r}")
+        cols, extra = tuple(values['clinical_cols']), self.LEAK_FEATURES
+        extra = (extra,) if isinstance(extra, str) else tuple(extra)   # ('MMSE') is a plain string
+        values['clinical_cols'] = cols + tuple(f for f in extra if f not in cols)
+        return DatasetSpec(name=self.DATASET, **values)
+
+    @property
+    def CLINICAL_COLS(self) -> Tuple[str, ...]:
+        return self.spec.clinical_cols
+
+    @property
+    def MRI_ROI_COLS(self) -> Tuple[str, ...]:
+        return self.spec.mri_roi_cols
+
+    def roi_cols(self, source: str) -> Tuple[str, ...]:
+        return {'mri': self.MRI_ROI_COLS, 'pet': self.PET_ROI_COLS, 'ct': self.CT_ROI_COLS}[source]
+
+    @property
+    def MRI_PROCESSED_DIR(self) -> Path:
+        return self.spec.root / self.PROCESSED_SUBDIR
+
+    def mri_in_channels(self) -> int:
+        return 2 if self.MRI_USE_GM_CHANNEL else 1
+
+    def active_sources(self) -> FrozenSet[str]:
+        sources = parse_ablation(self.ABLATION)
+        if not self.USE_CLINICAL:
+            sources = sources - {'clinical'}
+        return sources
+
+    def uses(self, source: str) -> bool:
+        return source in self.active_sources()
+
+    def clinical_is_ensemble(self) -> bool:
+        model = str(self.CLINICAL_MODEL or 'mlp').strip().lower()
+        if model not in ('mlp', 'ensemble'):
+            raise ValueError(f"CLINICAL_MODEL must be 'mlp' or 'ensemble', got {self.CLINICAL_MODEL!r}")
+        return model == 'ensemble' and 'clinical' in self.active_sources()
+
+    def snapshot(self) -> dict:
+        """JSON-friendly copy of every setting, for run provenance."""
+        names = [n for n in dir(self) if n.isupper()] + ['CLINICAL_COLS', 'MRI_ROI_COLS', 'MRI_PROCESSED_DIR']
+        out = {n: getattr(self, n) for n in names}
+        out['spec'] = self.spec.__dict__
+        return out
+
+def parse_ablation(value: str) -> FrozenSet[str]:
+    """``full`` or a plus/comma-separated subset of ``mri``, ``pet``, ``ct``, ``clinical``."""
+    raw = str(value or '').strip().lower()
+    if raw == 'full':
+        return frozenset(ABLATION_SOURCES)
+    parts = []
+    for token in raw.replace(',', '+').split('+'):
+        token = token.strip()
+        if not token:
+            continue
+        if token not in ABLATION_SOURCES:
+            raise ValueError(
+                f"Unknown ablation source {token!r}. Use 'full' or a plus-separated "
+                f"subset of {', '.join(ABLATION_SOURCES)}.")
+        parts.append(token)
+    if not parts:
+        raise ValueError("Ablation is empty.")
+    return frozenset(parts)
+
+cfg = Config()

@@ -1,108 +1,101 @@
-# Methodology (OASIS-2 DS–SNN)
+# Methodology
 
-Concise technical notes on the honest evaluation pipeline, leakage controls, the spiking encoder, and Dempster–Shafer fusion.
-
----
-
-## 1. Pipeline overview
-
-**Task.** 3-class diagnosis **CN / MCI / AD** from OASIS-2 longitudinal T1 MRI + tabular clinical features. Labels come from per-visit **CDR** (0 → CN, 0.5 → MCI, ≥1 → AD). Primary target = **final-visit** class.
-
-**Protocol.** Subject-level **5-fold stratified CV** (`SPLIT_SEED`). Per fold: test = fold \(i\); remaining subjects → stratified train / val (~15% val). Training uses **last visit only** per subject (`CrossSectionalWrapper`), matching the RF subject-final-visit baseline.
-
-**Model (`DSSNMMF`).**
-
-| Branch | Encoder | Output |
-|--------|---------|--------|
-| MRI | Shared 3D SNN → evidential head | BBA(s) over \(\Theta=\{CN,MCI,AD\}\) |
-| Clinical | MLP → evidential head | One BBA |
-| Fusion | Conflict-aware Dempster / Yager | Fused BBA → Bel, Pl, BetP |
-| Decision | Blend of BetP and clinical-only aux softmax | \(\hat{y} = \arg\max[(1-\alpha)\mathrm{BetP} + \alpha\,p_{\mathrm{aux}}]\) |
-
-Ablations: `full` | `clinical` | `mri` (`config.ABLATION`).
-
-**Loss.** Focal / CE on the blended decision, aux CE, evidential DS utility, ignorance anchoring, mild conflict regularisation. Dual LR: clinical (+ aux) hot, MRI cold.
-
-**Reporting.** Test accuracy and **macro-F1** (mean ± std). Val is early-stopping only.
+Formulas, leakage controls and training settings of the OASIS-3 DS-SNN-MF model. Values are the defaults in `config.py`. `Pipeline.md` covers the order of operations and the ablation variants.
 
 ---
 
-## 2. Leakage prevention (and where it lives)
+## 1. Task and protocol
+
+**Task.** Three-class diagnosis (CN / MCI / AD) from T1 MRI, PET, CT and tabular features. Labels come from CDR (0 → CN, 0.5 → MCI, ≥1 → AD). The target is the final visit's class.
+
+**Protocol.** Subject-level stratified 5-fold CV (`SPLIT_SEED=42`). In each fold, 15% of the non-test subjects are held out for early stopping. Train, validation and test all use full visit sequences (`TRAIN_VISITS='all'`).
+
+**Reporting.** Test metrics as mean ± std over folds, plus bootstrap confidence intervals over subjects against the baselines. Validation is used only to select checkpoints.
+
+---
+
+## 2. Leakage prevention
 
 | Risk | Prevention | Code |
 |------|------------|------|
-| **Subject leakage** | Split on subject indices; all visits of a subject stay in one of train/val/test | `make_stratified_folds()` in `OasisModule.py`; CV loop in `main.py` |
-| **Visit / slice leakage** | No visit-level or 2D-slice splits; one 3D volume per session; train sample = last visit only | `CrossSectionalWrapper`; MRI loaders |
-| **Label leakage** | **CDR / MMSE never used as inputs**; labels only | `CLINICAL_COLS` in `config.py`; `_clinical_value` only reads those cols |
-| **Norm leakage** | Clinical mean/std (+ NaN impute) fit on **train subjects only**, then applied to val/test | `_fit_clinical_stats` / `_apply_clinical_norm`; per-fold deep-copy of sequences |
-| **MRI cache collapse** | Cache keys include session id (`OAS2_*_MR*`), not stem alone | `_cache_path_for` → `cache_v5` |
-| **Cross-subject intensity leak** | Percentile clip / [0,1] map is **per-volume** (brain mask of that scan) | `_load_nifti` |
-| **Optimistic protocol** | Contrast only: `leaky_demo.py` deliberately adds CDR/MMSE to show >90% is trivial under label leak | Not used for primary metrics |
+| **Subject leakage** | Splits are drawn over subjects; all visits of a subject stay together | `make_stratified_folds` in `MODULE/DataModule.py` |
+| **Visit / slice leakage** | No visit-level or slice-level splits | `SubjectDataset`, `CrossSectionalWrapper` in `MODULE/DataModule.py` |
+| **Label leakage** | CDR and MMSE are not inputs in the primary protocol | `clinical_cols` and `LEAK_FEATURES = ()` in `config.py`; `SUPPORTED_FEATURES` in `Oasis3Module.py` |
+| **Normalisation leakage** | Clinical mean, std and imputation fitted on training subjects only | `ClinicalScaler`, `split_sequences` in `MODULE/DataModule.py` |
+| **Ensemble leakage** | The clinical ensemble is refitted in every fold on training visits only | `_run_split` in `ExperimentModule.py` |
+| **Intensity leakage** | Percentile clip and [0, 1] rescale are per volume | `intensity_normalise` in `OtherModules/mri_preprocess.py` |
 
-**Features used:** `Age, EDUC, SES, eTIV, nWBV, ASF, MF`.  
-`eTIV` / `nWBV` / `ASF` are imaging-derived biomarkers (not CDR). They can overlap information with the MRI branch; that is modality redundancy, not label leakage.
+For contrast runs, `LEAK_FEATURES` in `config.py` adds `('MMSE',)` or `('CDR', 'MMSE')` to the clinical inputs, and the run folder is named `..._leak-...`. `OtherModules/leaky_demo.py` is a smaller single-split MLP version. It is not used for reported results.
 
----
-
-## 3. How the SNN is used
-
-**Role.** Map one MRI view (currently whole-brain 64³ after crop/resize) to a feature vector \(F^{\mathrm{mri}}\in\mathbb{R}^{64}\), then to an MRI BBA. Clinical features use an MLP, not the SNN.
-
-**Cell.** Parametric LIF (**PLIF**): learnable decay and threshold; binary spikes via **arctan surrogate** for backprop.
-
-**Architecture (`SNN3DEncoder`).**
-
-1. Stem: Conv3D → GroupNorm → PLIF (analog volume → spikes).
-2. Stages: spike downsample + SEW-ADD residual blocks; channels `(16, 32, 64)`.
-3. Unroll **\(T=8\)** timesteps with membrane carried across steps.
-4. AdaptiveAvgPool → learnable softmax weights over time → BN → Linear → \(F^{\mathrm{mri}}\).
-
-**Coding.** Default `SNN_INPUT_CODING='direct'` (same intensity each step; dynamics come from LIF). Optional Bernoulli rate coding.
-
-**Capacity.** One **shared** encoder for all MRI views (`SHARE_MRI_ENCODER=True`) so OASIS-2 (~150 subjects) is not over-parameterised.
+**Features:** `Age, EDUC, MF, eTIV, nWBV, APOE4, Hippocampus, Amygdala, Entorhinal, InfLatVent`. The last four are left + right FreeSurfer volumes divided by intracranial volume. `eTIV`, `nWBV` and these four are MRI-derived, so they overlap with the MRI branch. That is redundancy between sources, not label leakage.
 
 ---
 
-## 4. How Dempster–Shafer is used
+## 3. Encoders
 
-**Frame.** \(\Theta=\{CN,MCI,AD\}\). Mass vector length 8: \(\emptyset\), singletons, pairs (unused here), \(\Theta\).
+Each imaging encoder maps a 64³ volume to a 32-dimensional feature vector.
 
-**BBA from features (`DSEvidenceLayer`).** Subjective-logic / Dirichlet-style head:
+**MRI (`Pretrained2p5DEncoder`).** Every second axial slice of the medial-temporal crop is resized to 224² and passed through an ImageNet ResNet18. The whole backbone is frozen, including its BatchNorm statistics. Learned attention pools the slice features, followed by LayerNorm and a linear projection. Only these last three parts are trained.
 
-\[
-e_c=\mathrm{softplus}(\mathrm{head}(F)),\quad
-S=\sum_c e_c+|\Theta|,\quad
-m(\{c\})=e_c/S,\quad
-m(\Theta)=|\Theta|/S
-\]
+**PET and CT (`SNN3DEncoder`, one each; optional for MRI).** Parametric LIF neurons with learnable decay and threshold, trained with an arctan surrogate gradient:
 
-Evidence is scaled/capped (`MRI_EVIDENCE_SCALE`, `MRI_EVIDENCE_CAP`) so weak MRI stays near-vacuous.
+1. Stem: Conv3D → GroupNorm → PLIF.
+2. Three stages, channels `(8, 16, 32)`: spiking stride-2 downsample, then one SEW-ADD residual block.
+3. Unrolled for $T=4$ timesteps, with membrane state carried across steps.
+4. Average pooling → learnable softmax weights over time → LayerNorm → dropout → linear projection.
 
-**Within-visit fusion.** Sources ordered clinical-first (if enabled), then MRI view BBAs. Pairwise combination via **`ConflictDetectionModule`**:
+Input coding is `direct`: the same intensities at every step. Bernoulli rate coding is available through `SNN_INPUT_CODING`.
 
-- Conflict \(K\) from disjoint focal elements.
-- Soft gate \(g=\sigma(\gamma(K-\kappa))\).
-- Output \(= g\cdot m_{\mathrm{Yager}}+(1-g)\cdot m_{\mathrm{Dempster}}\)  
-  (Yager sends conflict mass to \(\Theta\) when sources disagree).
-
-From the fused BBA: **Bel**, **Pl**, **BetP** (pignistic).
-
-**Decision.**  
-\(\mathrm{decision}=(1-\texttt{DECISION\_BLEND})\cdot\mathrm{BetP}+\texttt{DECISION\_BLEND}\cdot p_{\mathrm{aux}}\),  
-with aux = clinical features only when `AUX_CLINICAL_ONLY=True`.
-
-**Across visits (eval).** `TemporalAccumulator` starts from vacuous \(m(\Theta)=1\) and sequentially Dempster-combines (Yager) per-visit fused BBAs; reported alongside last-visit accuracy. Primary paper numbers remain cross-sectional last-visit test metrics.
+**Clinical (`ClinicalEnsemble`).** Soft vote of LightGBM, XGBoost, CatBoost, random forest, extra trees and an RBF-SVM. It is fitted once per fold, then frozen.
 
 ---
 
-## Key files
+## 4. Dempster-Shafer model
 
-| File | Role |
-|------|------|
-| `config.py` | Protocol, features, SNN/DS hyperparameters |
-| `OasisModule.py` | Load, subject folds, train-only clinical norm, MRI I/O |
-| `SNNModule.py` | PLIF / 3D SNN encoder, clinical MLP |
-| `DSModule.py` | Evidential BBAs, conflict gate, `DSSNMMF`, losses |
-| `main.py` / `TrainerModule.py` | CV, last-visit training, longitudinal eval |
-| `leaky_demo.py` | Intentional CDR/MMSE leak contrast (not primary) |
-| `baselines.py` | RF / LogReg on the same subject folds |
+**Frame.** $\Theta=\{CN,MCI,AD\}$. Mass vectors have length 8, indexed by subset. Sources put mass only on singletons and $\Theta$.
+
+**BBA from imaging features (`DSEvidenceLayer`).** With scale $s=0.5$ and cap $c_{\max}$ (9 when sources are combined, 18 for a single imaging source):
+
+$$
+e_c=\min\big(s\cdot\mathrm{softplus}(\mathrm{head}(F))_c,\;c_{\max}\big),\qquad
+S=\sum_c e_c+\lvert\Theta\rvert,\qquad
+m(\{c\})=\frac{e_c}{S},\qquad
+m(\Theta)=\frac{\lvert\Theta\rvert}{S}
+$$
+
+**BBA from clinical probabilities.** `proba_to_bba` converts the ensemble's probabilities to a BBA with evidence cap 18.
+
+**Discounting.** When a sample has two or more sources, each BBA is discounted by its reliability $r$ (MRI 0.90, PET 0.90, CT 0.80, clinical 1.0): $m'(A)=r\,m(A)$ for $A\neq\Theta$, with the remainder moved to $\Theta$.
+
+**Combination.** Sources are combined pairwise in the order MRI, PET, CT, clinical. With conflict $K$ and gate $g=\sigma(\gamma(K-\kappa))$, where $\gamma=20$ and $\kappa=0.20$:
+
+$$
+m_{\mathrm{fused}} = g\cdot m_{\mathrm{PCR5}} + (1-g)\cdot m_{\mathrm{Dempster}}
+$$
+
+`CONFLICT_RULE` can replace PCR5 with `yager` or `ordinal`. A missing PET or CT contributes the vacuous BBA, which leaves the result unchanged.
+
+**Visit accumulation.** Starting from the vacuous BBA, per-visit fused BBAs are combined in time order with Dempster's rule (`TemporalAccumulator`). Gradients flow through all visits during training.
+
+**Decision.** For the full model, with $K$ and the clinical probabilities $p_{\mathrm{clin}}$ taken from the last visit:
+
+$$
+\mathrm{decision}=(1-\alpha)\,\mathrm{BetP}+\alpha\,p_{\mathrm{clin}},\qquad
+\alpha = 0.15 + (0.40-0.15)\,\sigma\big(20\,(K-0.20)\big)
+$$
+
+Ablations set $\alpha=0$ (`ABLATION_PURE_DECISION`). Belief, plausibility and their gap are reported as uncertainty.
+
+---
+
+## 5. Training
+
+$$
+L = L_{\mathrm{focal}}(\mathrm{decision}) + 0.8\,L_{\mathrm{aux}} + 0.05\,L_{\mathrm{DS}} + 0.30\,L_K + 0.05\,L_{\mathrm{ign}}
+$$
+
+- $L_{\mathrm{aux}}$ is focal cross-entropy on the pignistic probability of the fused imaging sources at the last visit. The clinical ensemble is frozen, so this term gives the imaging branches a direct signal. With the MLP or an imaging-only model it is applied to the auxiliary head.
+- $L_{\mathrm{DS}}$ rewards mass on the true class, $L_K$ penalises conflict above $\kappa$, and $L_{\mathrm{ign}}$ pulls $m(\Theta)$ toward a per-class target. $L_{\mathrm{ign}}$ is off in ablations. $L_{\mathrm{DS}}$ and $L_{\mathrm{ign}}$ warm up over the first four epochs.
+- AdamW, learning rate 3e-4 with cosine decay, weight decay 1e-3, up to 40 epochs, one subject per batch and gradients accumulated over 4 batches.
+- Dropout 0.10, focal gamma 1 and no loss class weights; a weighted sampler balances the classes. Training volumes are augmented with flips, small shifts and intensity jitter.
+- Checkpoints are scored on validation macro-F1 and balanced accuracy. An epoch is rejected if a class is never predicted, or if train F1 exceeds validation F1 by more than 0.35. Early stopping (patience 6, at least 8 epochs) starts counting after the first accepted checkpoint.

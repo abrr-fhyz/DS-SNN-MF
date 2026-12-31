@@ -1,0 +1,155 @@
+#### CLINICAL
+INFO | Device: cuda | dataset=oasis3 | ablation=clinical sources=['clinical'] | train_visits=all | views=['mtl'] | mri_encoder=snn | clinical=['Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4'] model=ensemble | kappa=0.2 rule=pcr5 | clin_lr=0.0001 mri_lr=5e-05 | blend_max=0.4
+INFO | Dataset oasis3: 223 subjects | final-label counts ['CN', 'MCI', 'AD'] = [114, 74, 35]
+
+============================================================================
+SUBJECT-LEVEL CV SUMMARY — 5 fold(s)  (mean ± std)
+============================================================================
+INFO |   Test accuracy                0.5647 ± 0.0343   ['0.600', '0.600', '0.556', '0.523', '0.545']
+INFO |   Test macro-F1                0.4547 ± 0.0519   ['0.490', '0.508', '0.443', '0.459', '0.374']
+INFO |   Test balanced accuracy       0.4581 ± 0.0438   ['0.486', '0.514', '0.442', '0.449', '0.400']
+INFO |   Test macro AUROC             0.7147 ± 0.0292   ['0.718', '0.692', '0.747', '0.679', '0.738']
+INFO |   Test Brier                   0.5348 ± 0.0358   ['0.517', '0.562', '0.503', '0.584', '0.508']
+INFO |   Test ECE                     0.1309 ± 0.0145   ['0.145', '0.123', '0.142', '0.110', '0.135']
+INFO |   Selective acc (Pl−Bel)       0.5944 ± 0.0891   ['0.639', '0.667', '0.583', '0.444', '0.639']
+INFO |   Selective acc (max prob)     0.5944 ± 0.0373   ['0.611', '0.639', '0.556', '0.556', '0.611']
+INFO |   Test meanK                   0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test high-conflict rate      0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean soft-gate          0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean decision blend     0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Longitudinal (last-visit)    0.5647 ± 0.0343   ['0.600', '0.600', '0.556', '0.523', '0.545']
+INFO |   Longitudinal (Dempster)      0.5647 ± 0.0343   ['0.600', '0.600', '0.556', '0.523', '0.545']
+INFO |   Val accuracy (selected)      0.5704 ± 0.0497   ['0.519', '0.593', '0.593', '0.519', '0.630']
+INFO |   Val macro-F1 (selected)      0.4426 ± 0.0887   ['0.441', '0.390', '0.370', '0.418', '0.594']
+INFO |   Per-class F1 (test):
+INFO |     CN     0.7271 ± 0.0350   ['0.720', '0.737', '0.720', '0.681', '0.778']
+INFO |     MCI    0.3412 ± 0.1123   ['0.500', '0.286', '0.387', '0.333', '0.200']
+INFO |     AD     0.2957 ± 0.1389   ['0.250', '0.500', '0.222', '0.364', '0.143']
+INFO | ----------------------------------------------------------------------------
+  Baselines on identical folds (macro-F1 mean ± std; paired fold Δ = model − baseline)
+INFO |     logreg   0.4240 ± 0.1123   Δ=+0.0307   model ≥ baseline in 3/5 folds
+INFO |     rf       0.4532 ± 0.0564   Δ=+0.0015   model ≥ baseline in 2/5 folds
+INFO | ----------------------------------------------------------------------------
+  Pooled out-of-fold macro-F1, bootstrap 95% CI over subjects
+INFO |     model    0.4611  [0.390, 0.533]
+INFO |     logreg   0.4273  [0.361, 0.490]   Δ(model−logreg)=+0.0337 CI [-0.042, +0.112]  P(Δ≤0)=0.203
+INFO |     rf       0.4543  [0.392, 0.522]   Δ(model−rf)=+0.0067 CI [-0.072, +0.080]  P(Δ≤0)=0.445
+INFO | ============================================================================
+
+
+#### MRI
+
+INFO | Device: cuda | dataset=oasis3 | ablation=mri sources=['mri'] | train_visits=all | views=['mtl'] | mri_encoder=snn | clinical=['Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4'] model=ensemble | kappa=0.2 rule=pcr5 | clin_lr=0.0001 mri_lr=5e-05 | blend_max=0.4
+INFO | Dataset oasis3: 223 subjects | final-label counts ['CN', 'MCI', 'AD'] = [114, 74, 35]
+
+============================================================================
+SUBJECT-LEVEL CV SUMMARY — 5 fold(s)  (mean ± std)
+============================================================================
+INFO |   Test accuracy                0.4126 ± 0.1463   ['0.200', '0.511', '0.511', '0.318', '0.523']
+INFO |   Test macro-F1                0.2166 ± 0.0210   ['0.180', '0.229', '0.225', '0.220', '0.229']
+INFO |   Test balanced accuracy       0.3135 ± 0.0409   ['0.327', '0.333', '0.333', '0.240', '0.333']
+INFO |   Test macro AUROC             0.5474 ± 0.1177   ['0.366', '0.599', '0.644', '0.493', '0.634']
+INFO |   Test Brier                   0.6450 ± 0.0350   ['0.698', '0.636', '0.656', '0.633', '0.603']
+INFO |   Test ECE                     0.1201 ± 0.0389   ['0.153', '0.116', '0.157', '0.060', '0.114']
+INFO |   Selective acc (Pl−Bel)       0.4222 ± 0.1624   ['0.194', '0.528', '0.556', '0.306', '0.528']
+INFO |   Selective acc (max prob)     0.4222 ± 0.1728   ['0.194', '0.556', '0.556', '0.278', '0.528']
+INFO |   Test meanK                   0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test high-conflict rate      0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean soft-gate          0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean decision blend     0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Longitudinal (last-visit)    0.4126 ± 0.1463   ['0.200', '0.511', '0.511', '0.318', '0.523']
+INFO |   Longitudinal (Dempster)      0.4126 ± 0.1463   ['0.200', '0.511', '0.511', '0.318', '0.523']
+INFO |   Val accuracy (selected)      0.4667 ± 0.1189   ['0.259', '0.519', '0.556', '0.481', '0.519']
+INFO |   Val macro-F1 (selected)      0.2617 ± 0.0445   ['0.234', '0.228', '0.300', '0.319', '0.228']
+INFO |   Per-class F1 (test):
+INFO |     CN     0.4950 ± 0.2984   ['0.000', '0.687', '0.676', '0.426', '0.687']
+INFO |     MCI    0.1022 ± 0.1407   ['0.276', '0.000', '0.000', '0.235', '0.000']
+INFO |     AD     0.0526 ± 0.1177   ['0.263', '0.000', '0.000', '0.000', '0.000']
+INFO | ----------------------------------------------------------------------------
+  Baselines on identical folds (macro-F1 mean ± std; paired fold Δ = model − baseline)
+INFO |     logreg   0.4240 ± 0.1123   Δ=-0.2073   model ≥ baseline in 0/5 folds
+INFO |     rf       0.4532 ± 0.0564   Δ=-0.2365   model ≥ baseline in 0/5 folds
+INFO | ----------------------------------------------------------------------------
+  Pooled out-of-fold macro-F1, bootstrap 95% CI over subjects
+INFO |     model    0.2932  [0.240, 0.351]
+INFO |     logreg   0.4273  [0.361, 0.490]   Δ(model−logreg)=-0.1341 CI [-0.213, -0.047]  P(Δ≤0)=1.000
+INFO |     rf       0.4543  [0.392, 0.522]   Δ(model−rf)=-0.1611 CI [-0.247, -0.086]  P(Δ≤0)=1.000
+INFO | ============================================================================
+
+#### PET
+
+INFO | Device: cuda | dataset=oasis3 | ablation=pet sources=['pet'] | train_visits=all | views=['mtl'] | mri_encoder=snn | clinical=['Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4'] model=ensemble | kappa=0.2 rule=pcr5 | clin_lr=0.0001 mri_lr=5e-05 | blend_max=0.4
+INFO | Dataset oasis3: 223 subjects | final-label counts ['CN', 'MCI', 'AD'] = [114, 74, 35]
+
+============================================================================
+SUBJECT-LEVEL CV SUMMARY — 5 fold(s)  (mean ± std)
+============================================================================
+INFO |   Test accuracy                0.3044 ± 0.1329   ['0.533', '0.222', '0.267', '0.295', '0.205']
+INFO |   Test macro-F1                0.2347 ± 0.0794   ['0.375', '0.178', '0.211', '0.211', '0.199']
+INFO |   Test balanced accuracy       0.3169 ± 0.0629   ['0.410', '0.311', '0.317', '0.232', '0.315']
+INFO |   Test macro AUROC             0.4628 ± 0.0828   ['0.576', '0.516', '0.408', '0.443', '0.372']
+INFO |   Test Brier                   0.6950 ± 0.0376   ['0.631', '0.694', '0.726', '0.719', '0.705']
+INFO |   Test ECE                     0.1473 ± 0.0231   ['0.150', '0.176', '0.118', '0.132', '0.162']
+INFO |   Selective acc (Pl−Bel)       0.2722 ± 0.1908   ['0.611', '0.167', '0.167', '0.222', '0.194']
+INFO |   Selective acc (max prob)     0.2611 ± 0.1579   ['0.528', '0.139', '0.167', '0.278', '0.194']
+INFO |   Test meanK                   0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test high-conflict rate      0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean soft-gate          0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean decision blend     0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Longitudinal (last-visit)    0.3044 ± 0.1329   ['0.533', '0.222', '0.267', '0.295', '0.205']
+INFO |   Longitudinal (Dempster)      0.3044 ± 0.1329   ['0.533', '0.222', '0.267', '0.295', '0.205']
+INFO |   Val accuracy (selected)      0.3333 ± 0.0944   ['0.481', '0.333', '0.222', '0.333', '0.296']
+INFO |   Val macro-F1 (selected)      0.2599 ± 0.0542   ['0.334', '0.273', '0.194', '0.221', '0.277']
+INFO |   Per-class F1 (test):
+INFO |     CN     0.2874 ± 0.2537   ['0.667', '0.278', '0.000', '0.364', '0.129']
+INFO |     MCI    0.2749 ± 0.1960   ['0.457', '0.000', '0.465', '0.270', '0.182']
+INFO |     AD     0.1418 ± 0.1366   ['0.000', '0.256', '0.167', '0.000', '0.286']
+INFO | ----------------------------------------------------------------------------
+  Baselines on identical folds (macro-F1 mean ± std; paired fold Δ = model − baseline)
+INFO |     logreg   0.4240 ± 0.1123   Δ=-0.1893   model ≥ baseline in 0/5 folds
+INFO |     rf       0.4532 ± 0.0564   Δ=-0.2185   model ≥ baseline in 0/5 folds
+INFO | ----------------------------------------------------------------------------
+  Pooled out-of-fold macro-F1, bootstrap 95% CI over subjects
+INFO |     model    0.2946  [0.233, 0.356]
+INFO |     logreg   0.4273  [0.361, 0.490]   Δ(model−logreg)=-0.1327 CI [-0.218, -0.050]  P(Δ≤0)=1.000
+INFO |     rf       0.4543  [0.392, 0.522]   Δ(model−rf)=-0.1597 CI [-0.246, -0.077]  P(Δ≤0)=1.000
+INFO | ============================================================================
+
+#### CT
+
+INFO | Device: cuda | dataset=oasis3 | ablation=ct sources=['ct'] | train_visits=all | views=['mtl'] | mri_encoder=snn | clinical=['Age', 'EDUC', 'MF', 'eTIV', 'nWBV', 'APOE4'] model=ensemble | kappa=0.2 rule=pcr5 | clin_lr=0.0001 mri_lr=5e-05 | blend_max=0.4
+INFO | Dataset oasis3: 223 subjects | final-label counts ['CN', 'MCI', 'AD'] = [114, 74, 35]
+
+============================================================================
+SUBJECT-LEVEL CV SUMMARY — 5 fold(s)  (mean ± std)
+============================================================================
+INFO |   Test accuracy                0.3181 ± 0.1232   ['0.533', '0.222', '0.267', '0.295', '0.273']
+INFO |   Test macro-F1                0.2431 ± 0.0738   ['0.368', '0.178', '0.212', '0.212', '0.246']
+INFO |   Test balanced accuracy       0.3334 ± 0.0721   ['0.402', '0.311', '0.317', '0.232', '0.405']
+INFO |   Test macro AUROC             0.4697 ± 0.0523   ['0.514', '0.535', '0.413', '0.438', '0.448']
+INFO |   Test Brier                   0.7045 ± 0.0462   ['0.631', '0.691', '0.752', '0.725', '0.723']
+INFO |   Test ECE                     0.1566 ± 0.0211   ['0.148', '0.178', '0.177', '0.153', '0.128']
+INFO |   Selective acc (Pl−Bel)       0.2944 ± 0.1674   ['0.583', '0.194', '0.167', '0.278', '0.250']
+INFO |   Selective acc (max prob)     0.2889 ± 0.1478   ['0.528', '0.167', '0.167', '0.278', '0.306']
+INFO |   Test meanK                   0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test high-conflict rate      0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean soft-gate          0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Test mean decision blend     0.0000 ± 0.0000   ['0.000', '0.000', '0.000', '0.000', '0.000']
+INFO |   Longitudinal (last-visit)    0.3181 ± 0.1232   ['0.533', '0.222', '0.267', '0.295', '0.273']
+INFO |   Longitudinal (Dempster)      0.3181 ± 0.1232   ['0.533', '0.222', '0.267', '0.295', '0.273']
+INFO |   Val accuracy (selected)      0.3407 ± 0.1294   ['0.556', '0.333', '0.222', '0.333', '0.259']
+INFO |   Val macro-F1 (selected)      0.2563 ± 0.0645   ['0.360', '0.273', '0.195', '0.221', '0.232']
+INFO |   Per-class F1 (test):
+INFO |     CN     0.2660 ± 0.2847   ['0.680', '0.278', '0.000', '0.372', '0.000']
+INFO |     MCI    0.3176 ± 0.1948   ['0.424', '0.000', '0.476', '0.263', '0.424']
+INFO |     AD     0.1458 ± 0.1438   ['0.000', '0.256', '0.160', '0.000', '0.312']
+INFO | ----------------------------------------------------------------------------
+  Baselines on identical folds (macro-F1 mean ± std; paired fold Δ = model − baseline)
+INFO |     logreg   0.4240 ± 0.1123   Δ=-0.1809   model ≥ baseline in 0/5 folds
+INFO |     rf       0.4532 ± 0.0564   Δ=-0.2101   model ≥ baseline in 0/5 folds
+INFO | ----------------------------------------------------------------------------
+  Pooled out-of-fold macro-F1, bootstrap 95% CI over subjects
+INFO |     model    0.3071  [0.244, 0.366]
+INFO |     logreg   0.4273  [0.361, 0.490]   Δ(model−logreg)=-0.1202 CI [-0.210, -0.033]  P(Δ≤0)=0.997
+INFO |     rf       0.4543  [0.392, 0.522]   Δ(model−rf)=-0.1472 CI [-0.235, -0.058]  P(Δ≤0)=0.999
+INFO | ============================================================================

@@ -1,182 +1,73 @@
-# DS-SNN Longitudinal Fusion (OASIS-2)
+# DS-SNN-MF Overview
 
-Multi-view structural MRI and clinical evidence are fused with **Dempster–Shafer (DS) theory** and encoded by **spiking neural networks (SNNs)** to classify Alzheimer's disease progression on **OASIS-2**: three classes (**CN**, **MCI**, **AD**), with optional **longitudinal** evidence accumulation across repeated visits.
+DS-SNN-MF classifies OASIS-3 subjects as CN, MCI or AD from structural MRI, PET, CT and clinical features. Each source is expressed as a Dempster-Shafer basic belief assignment (BBA) over Θ = {CN, MCI, AD}. The BBAs are combined with a conflict-aware rule and turned into a decision with explicit uncertainty.
 
-The original framework (see `Explainer.md`) was designed for multimodal longitudinal data (MRI + EEG + PET on OASIS-3 / ADNI). This repository is a **streamlined OASIS-2 implementation**: structural MRI (multi-view SNN) + tabular clinical features, with DS fusion at both the within-visit and across-visit levels.
+Labels come from the Clinical Dementia Rating (CDR): 0 is CN, 0.5 is MCI, 1 or more is AD. CDR and MMSE are not inputs, except in contrast runs that set `LEAK_FEATURES`.
 
----
+## Pipeline
 
-## What we are trying to do
+1. **Sources.**
+   - **MRI:** a medial-temporal crop of the registered T1, encoded by a frozen ImageNet ResNet18 over axial slices with learned attention pooling. `--mri-encoder snn` switches to the 3D spiking encoder.
+   - **PET and CT:** whole volumes, each with its own 3D spiking (PLIF) encoder. Either may be missing.
+   - **Clinical:** ten tabular features, four of them FreeSurfer regional volumes, scored by a frozen ensemble of six tabular classifiers. `--clinical-model mlp` switches to a jointly trained MLP.
+2. **Fusion.** Each BBA is discounted by a fixed branch reliability, then combined in the order MRI, PET, CT, clinical. Dempster's rule is blended with PCR5 as the conflict mass K rises.
+3. **Decision.** The full model uses the pignistic probability of the fused BBA, mixed with the clinical probabilities as K rises.
+4. **Visits.** Each subject is a sequence of up to 8 visits. Per-visit BBAs are accumulated with Dempster's rule and scored against the final visit's label.
 
-1. **Within-visit fusion (DS)**  
-   Each visit produces several evidence sources:
-   - **MRI views** (whole brain, hippocampus, ventricles) → shared 3D SNN encoder → evidential BBAs  
-   - **Clinical tabular features** (age, education, imaging-derived biomarkers, sex) → MLP → BBA  
-   Sources are combined with a **conflict-aware** Dempster / Yager gate. Decisions use belief, plausibility, and an auxiliary head (see `Explainer.md` §5–7).
+`Pipeline.md` describes each step as the code runs it. `Methodology.md` gives the formulas and leakage controls.
 
-2. **Across-visit fusion (longitudinal DS)**  
-   For each subject, per-visit fused BBAs are **sequentially accumulated** (not averaged), with **recency weighting** so later visits dominate. Training and evaluation can target the **final-visit diagnosis** — matching the clinical question “what is this subject’s status at their latest scan?”
+## Evaluation protocol
 
-3. **Interpretability**  
-   DS outputs **belief**, **plausibility**, **conflict (K)**, and **ignorance (Θ)** mass — useful for uncertainty-aware reporting, not only argmax accuracy.
+- Subject-level stratified 5-fold CV, optionally repeated (`REPEATS`, seed `SPLIT_SEED + r`). All visits of a subject stay in one split.
+- Clinical scaling and imputation are fitted on the training subjects of each fold.
+- `TRAIN_VISITS='all'` (default) uses full visit sequences for train, validation and test. `'last'` uses only the final visit for all three.
+- Logistic regression and random forest run on the same folds, using each subject's final visit.
+- Reported: accuracy, macro-F1, per-class F1, balanced accuracy, AUROC, Brier, ECE, selective accuracy at 80% coverage, mean K, gate and decision blend.
+- Out-of-fold predictions are pooled and bootstrapped over subjects to give confidence intervals for the difference between the model and each baseline.
 
-4. **Honest evaluation**  
-   All primary results use **subject-level stratified 5-fold cross-validation**. We explicitly avoid protocols that inflate scores (label leakage, visit-level splits, cherry-picked validation peaks).
+## Data in use
 
----
+217 subjects and 447 MRI visits, with final-visit labels CN 113, MCI 72, AD 32. The download holds 223 subjects and 476 visits; 30 MRIs are excluded because they are unusable (see `OASIS3.md`). At the final visit, 89 subjects have a PET and 82 have a CT.
 
-## Accuracy goals (and what “good” means here)
+## Results so far
 
-| Target | Meaning |
-|--------|---------|
-| **Credible primary metric** | Subject-level **5-fold CV**: test accuracy and **macro-F1** (mean ± std) |
-| **Competitive & honest** | ~**0.55–0.60 accuracy**, ~**0.50–0.55 macro-F1** on 3-class CN/MCI/AD |
-| **Beat strong tabular baseline** | Outperform sklearn **Random Forest** on the same folds (~**0.52 macro-F1** without MRI) |
-| **Stretch goal** | Stable **0.60–0.65 macro-F1** mean CV — ambitious on OASIS-2 without registration / larger cohorts |
-| **Not a primary claim** | Single-split validation **>80%** or leaky **>90%** — useful only as a **methodological contrast** (see `leaky_demo.py`) |
+**All OASIS-3 results below predate the MRI exclusions.** They use 223 subjects, including the 30 unusable MRIs. Values are 5-fold means.
 
-**Recent honest full-model CV (cross-sectional training recipe):**  
-~**0.56 ± 0.07** accuracy, ~**0.50 ± 0.07** macro-F1 — on par with the tabular RF ceiling, with non-zero MCI F1 (~0.39 mean).
+| Run | Accuracy | Macro-F1 | AUROC |
+|---|---:|---:|---:|
+| Full, SNN MRI encoder (`full_run.txt`, run 3) | 0.565 | 0.467 | 0.713 |
+| Clinical only, 6 features (`ablation_runs_3.txt`) | 0.565 | 0.455 | 0.715 |
+| MRI only, SNN (`ablation_runs_3.txt`) | 0.413 | 0.217 | 0.547 |
+| PET only, SNN (`ablation_runs_3.txt`) | 0.304 | 0.235 | 0.463 |
+| CT only, SNN (`ablation_runs_3.txt`) | 0.318 | 0.243 | 0.470 |
+| Clinical only, 10 features (`runs/oasis3_clinical_20261224-211852`) | 0.605 | 0.512 | 0.758 |
+| Random forest, 10 features (same run) | 0.591 | 0.526 | not reported |
+| Logistic regression, 10 features (same run) | 0.569 | 0.494 | not reported |
 
-The **longitudinal training** recipe (`TRAIN_MODE='longitudinal'`) is the path aligned with `Explainer.md`; re-run CV after enabling it to measure whether temporal DS accumulation improves over cross-sectional training.
+- Fusion matched the clinical branch and did not beat it.
+- The imaging-only models were at or near chance. Their training stopped after about 80 optimiser steps with every checkpoint rejected. The training schedule has since been changed; no complete imaging or full run has been recorded with it.
+- Adding the four regional volumes raised clinical-only macro-F1 from 0.455 to 0.512. The bootstrap interval against the random forest still includes zero.
+- In the separate MRI-only benchmark (`EncoderBenchmarks/README.md`), the pretrained 2.5D encoder reached AUROC 0.66 on 223 subjects, against 0.61 for the SNN.
 
----
+OASIS-2 results are archived in `Experimental Results/oasis2/` and `oldData/`. Their hyperparameters were tuned while watching test folds, so they are optimistic. The OASIS-2 loader is no longer in the repository.
 
-## Why our numbers are lower than many published papers
+## Known limitations
 
-This is usually **not** because the model “cannot learn,” but because **the task and evaluation protocol are harder and more honest**:
+- PET is rescaled per scan to [0, 1], with no SUVR reference region, and AV45 and PiB scans share one encoder.
+- Branch reliabilities are fixed constants, not estimated from validation data.
+- The clinical branch contains MRI-derived volumes, so "clinical only" is not free of imaging information.
 
-1. **Three classes including MCI**  
-   Many OASIS papers report **binary CN vs AD** and drop or merge MCI. We keep **CN / MCI / AD** from per-visit **CDR** (0 → CN, 0.5 → MCI, ≥1 → AD). MCI is the hardest class and drags macro-F1.
+## Where things live
 
-2. **Subject-level splits**  
-   Splits are by **subject**, not by visit. Putting different scans of the same person in train and test can inflate accuracy by **10–20+ points**. We do not do that for primary results.
-
-3. **No label leakage in features**  
-   **CDR and MMSE are excluded** from inputs (they define the label). Including them — as in `leaky_demo.py` — can push validation toward **>90%**; that is **not** generalisation.
-
-4. **Small cohort**  
-   OASIS-2 has on the order of **~150 subjects** and **~370 visits**. Deep 3D models (even compact SNNs) are data-hungry; variance across 5-fold test folds is large (e.g. one fold ~0.39 F1, others ~0.55–0.57).
-
-5. **Unimodal OASIS-2 vs multimodal papers**  
-   We do not have OASIS-3 / ADNI / PET / EEG here. Clinical signal is strong (nWBV, eTIV, etc.); raw whole-brain MRI on **unaligned** volumes is a weak incremental signal until registration or atlas ROIs are added.
-
-6. **Small validation sets + early stopping**  
-   Each fold’s validation set is ~**18 subjects**. A lucky epoch can show **~65–80% val accuracy** that **does not transfer** to held-out test subjects (~**0.55**). That is why we report **CV mean ± std**, not a single val peak.
-
-**Takeaway for papers:** report **subject-level CV** and a **simple baseline (RF)** on the same splits. Optionally cite `leaky_demo.py` to show that high val numbers are easy under leaky protocols — which motivates the conservative pipeline.
-
----
-
-## Repository layout
-
-| File | Role |
-|------|------|
-| `main.py` | Entry point: 5-fold CV or single split; longitudinal or cross-sectional training |
-| `config.py` | Hyperparameters, views, DS/training mode |
-| `OasisModule.py` | OASIS-2 loading, CDR labels, train-only clinical normalisation, CV folds |
-| `SNNModule.py` | 3D SNN encoder, clinical MLP |
-| `DSModule.py` | DS utilities, evidential heads, fusion model, losses |
-| `TrainerModule.py` | Training loop, longitudinal accumulation, evaluation |
-| `baselines.py` | Sklearn LogReg / RF on same clinical features (sanity ceiling) |
-| `leaky_demo.py` | **Intentional** leaky protocol for inflated val (paper caveat) |
-| `Explainer.md` | Original longitudinal fusion framework (multimodal design doc) |
-
-Checkpoints and per-fold metrics: `cv_runs/`.
-
----
-
-## Data layout
-
-Expected under `data/oasis2/`:
-
-```
-data/oasis2/
-  oasis_longitudinal_demographics.xlsx
-  OAS2_RAW_PART1/OAS2_0001_MR1/RAW/...
-  OAS2_RAW_PART2/...
-```
-
-**Default now:** whole-brain RAW + brain-mask zeroing (no FSL).  
-**Later (optional, slow):** `python mri_preprocess.py` then set `MRI_USE_PROCESSED=True` and re-enable ROI views / GM channels in `config.py`.
----
-
-## How to run
-
-**Environment:** Python 3.10+, PyTorch, nibabel, scikit-learn, pandas, openpyxl (for `.xlsx`).
-
-### Primary evaluation (honest 5-fold CV)
-
-```bash
-python main.py
-```
-
-Key settings in `config.py`:
-
-- `USE_CV = True`, `N_FOLDS = 5`
-- `TRAIN_MODE = 'longitudinal'` — temporal DS training (Explainer §6)  
-- `TRAIN_MODE = 'cross_sectional'` — per-visit flattened training (legacy)
-- `ABLATION = 'full' | 'clinical' | 'mri'`
-
-### Tabular baseline (same folds, no neural net)
-
-```bash
-python baselines.py
-```
-
-### Methodological contrast (inflated validation — do not report as performance)
-
-```bash
-python leaky_demo.py
-```
-
-Prints peak validation accuracy under CDR/MMSE feature leakage + visit-level split, plus a **formal caveat** paragraph for papers. Output: `leaky_demo_metrics.txt`.
-
----
-
-## Configuration highlights
-
-| Setting | Typical value | Notes |
-|---------|---------------|--------|
-| `CLINICAL_COLS` | Age, EDUC, SES, eTIV, nWBV, ASF, MF | **No CDR/MMSE** |
-| `MRI_VIEWS` | whole, hippocampus, ventricles | Heuristic crops on RAW volumes |
-| `TEMPORAL_FORGET` | 0.30 | Recency before each visit combine |
-| `DECISION_ALPHA` | 0.60 | α·Bel + (1−α)·Pl |
-| `CONFLICT_KAPPA` | 0.12 | Soft Dempster↔Yager gate |
-| `CHECKPOINT_WARMUP` | 10 | Avoid saving lucky epoch-1 val on tiny val sets |
-
----
-
-## Suggested reporting (WIP / conference)
-
-**Report:**
-
-- Subject-level **5-fold CV**: accuracy, macro-F1, balanced accuracy, per-class F1 (mean ± std)
-- **RF baseline** on identical splits
-- DS diagnostics: mean **K**, soft conflict gate, mean uncertainty (Pl − Bel)
-- Optional: ablation (`clinical`-only, `mri`-only, no longitudinal accumulation)
-
-**Do not report as main results:**
-
-- Single-split validation peaks (~80%+) without subject-level CV test numbers
-- Metrics from `leaky_demo.py` (except in a “leakage sensitivity” or methods caveat subsection)
-
-**Framing:** novelty is **evidential multi-view MRI + clinical fusion with SNN encoders and longitudinal DS accumulation**, with **uncertainty-aware outputs** — evaluated under a **strict OASIS-2 3-class protocol** that many high-accuracy papers do not use.
-
----
-
-## Limitations and next steps
-
-- **Registered multi-view MRI** (`mri_preprocess.py` + ROI/GM channels) when FSL/WSL time allows
-- **Pretrained 3D encoder** or CNN→DS distillation (SNN-from-scratch is sample-limited)
-- **Recency-weighted longitudinal loss** tuning (`TEMPORAL_FORGET`, `LAMBDA_VISIT`)
-- Access to **OASIS-3 / ADNI** would restore true multimodal fusion (EEG/PET branches in the original design)
-
----
-
-## References in-repo
-
-- `Explainer.md` — full DS + SNN + longitudinal fusion specification  
-- OASIS-2: Marcus et al., longitudinal structural MRI with clinical demographics  
-
-For questions about a specific run, inspect `logs.txt` and `cv_runs/cv_summary.json`.
+| Topic | File |
+|-------|------|
+| Settings, dataset spec, excluded MRIs | `config.py` |
+| OASIS-3 loader | `Oasis3Module.py` |
+| Folds, scaling, datasets | `MODULE/DataModule.py` |
+| Encoders | `MODULE/Imaging2p5D.py`, `MODULE/SNNModule.py` |
+| Clinical models | `MODULE/ClinicalEnsemble.py`, `MODULE/ClinicalMLP.py` |
+| BBA algebra | `MODULE/DSModule.py` |
+| Model, visit accumulation, loss | `MODULE/FusionModule.py`, `MODULE/LongitudinalModule.py`, `MODULE/LossModule.py` |
+| Training, metrics | `MODULE/TrainerModule.py`, `MODULE/MetricsModule.py` |
+| CV driver and run outputs | `ExperimentModule.py`, `main.py` |
+| Preprocessing, baselines, leakage demo | `OtherModules/` |
